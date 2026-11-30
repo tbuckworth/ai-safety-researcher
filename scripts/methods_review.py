@@ -34,6 +34,8 @@ for disposition. reopen-declined supersedes a methods-stop.md that only the
 automatic approver's former one-revision limit wrote, so that a resumed run
 re-enters approval (docs/AUTONOMOUS.md, Resuming a run).
 """
+from __future__ import annotations
+
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass

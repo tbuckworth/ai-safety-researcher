@@ -1,5 +1,7 @@
 """Prepare an explicit prospective amendment of a finished autonomous run."""
 
+from __future__ import annotations
+
 import argparse
 import fcntl
 import json

@@ -23,6 +23,8 @@ reviewed it, or when it reopens a settled finding. Otherwise it is recorded as
 non-blocking (``certified``), and so is a re-check that would turn a
 non-blocking finding into a blocking one on unchanged material.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json

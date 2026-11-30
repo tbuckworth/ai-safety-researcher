@@ -104,7 +104,7 @@ and `scripts/kb-init.sh` exit 1, as on their other errors.
 | `RESEARCHER_RUNNER_DIR` | The checkout of this repository that runs autonomous runs; `/researcher-continue` launches its `scripts/researcher-cron.sh` |
 | `RESEARCHER_CLAUDE_BIN` / `RESEARCHER_CODEX_BIN` | The agent CLIs |
 | `RESEARCHER_BACKEND`, the models and the Codex execution controls | See [Agent Backend and Models](#agent-backend-and-models) |
-| `RESEARCHER_COMPUTE_PROFILE` | See [Compute Profile](#compute-profile-hardware-agnostic) |
+| `RESEARCHER_COMPUTE_PROFILE` / `RESEARCHER_COMPUTE_BUDGET_USD` | See [Compute Profile](#compute-profile-hardware-agnostic) |
 | `RESEARCHER_MAX_EXPERIMENTS` | Most experiments in a run |
 | `RESEARCHER_EXPERIMENT_MINUTES` | Per-experiment time target, in minutes of compute |
 | `RESEARCHER_MAX_FILE_MB` | Files at or above this size stay local instead of being committed (GitHub rejects files over 100 MB, failing the whole push); experiments keep files under it |
@@ -298,7 +298,8 @@ the profile states.
 
 ### Experiment spending
 
-Autonomous steps share a dollar allowance in `run-config.json`. Before buying model
+Autonomous steps share a dollar allowance in `run-config.json`. For the supported
+text-grading route, see [Run a paid text judge](PAID-JUDGE.md). Before buying model
 inference, another API service or cloud compute, save the operation as a JSON
 file in the run directory. For example, a bounded batch has this shape:
 

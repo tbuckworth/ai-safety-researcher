@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 
-from researcher_files import RUN_CONFIG_FILE, write_json
+from researcher_files import RUN_CONFIG_FILE, read_json, write_json
 
 BUDGET = "RESEARCHER_COMPUTE_BUDGET_USD"
 LEDGER = "experiment-spend.json"
@@ -49,10 +49,6 @@ def locked(run):
         yield
 
 
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
 def totals(ledger, limit):
     reserved = Decimal(0)
     charged = money(ledger["opening_usd"]) if ledger["opening_usd"] is not None else None
@@ -72,14 +68,14 @@ def totals(ledger, limit):
 
 def status(run):
     with locked(run):
-        return totals(read(run / LEDGER), cap(read(run / RUN_CONFIG_FILE)))
+        return totals(read_json(run / LEDGER), cap(read_json(run / RUN_CONFIG_FILE)))
 
 
 def configure(run, previous, config, resumed):
-    """Called under the same lock as purchases when the runner saves a launch."""
+    """Load or create the journal and save the run settings under the purchase lock."""
     path = run / LEDGER
     if path.is_file() or (previous and previous.get("spend_ledger")):
-        ledger = read(path)
+        ledger = read_json(path)
     else:
         # Old paid and custom-profile runs may have incurred costs before this journal existed.
         prior_unknown = resumed and (not previous or cap(previous) > 0 or
@@ -101,7 +97,7 @@ def receipt_path(run, operation):
 
 def open_balance(run, amount):
     with locked(run):
-        ledger = read(run / LEDGER)
+        ledger = read_json(run / LEDGER)
         value = number(money(amount))
         if ledger["opening_usd"] not in (None, value):
             raise ValueError("this run already has a different opening balance")
@@ -112,7 +108,7 @@ def open_balance(run, amount):
 def settle(run, operation, amount):
     actual = money(amount)
     with locked(run):
-        ledger = read(run / LEDGER)
+        ledger = read_json(run / LEDGER)
         item = ledger["operations"][operation]
         if item["actual_usd"] is None:
             item.update(actual_usd=number(actual), settled_at=now())
@@ -127,7 +123,7 @@ def settle(run, operation, amount):
 def execute(run, request_path):
     request_path = request_path.resolve(strict=True)
     request_path.relative_to(run)
-    request = read(request_path)
+    request = read_json(request_path)
     op, service, argv = request["id"], request["service"], request["argv"]
     if not isinstance(op, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", op):
         raise ValueError("expense id must be a short filename-safe identifier")
@@ -140,10 +136,10 @@ def execute(run, request_path):
         raise ValueError("a paid operation needs a positive maximum charge")
     receipt = receipt_path(run, op)
     with locked(run):
-        ledger = read(run / LEDGER)
+        ledger = read_json(run / LEDGER)
         if op in ledger["operations"]:
             raise ValueError(f"{op} is already recorded; reconcile its bill with settle, without redispatch")
-        balances = totals(ledger, cap(read(run / RUN_CONFIG_FILE)))
+        balances = totals(ledger, cap(read_json(run / RUN_CONFIG_FILE)))
         if balances["opening_balance_required"]:
             raise ValueError("record this historical run's prior charges with opening before buying more")
         if maximum > Decimal(balances["remaining_usd"]):
@@ -162,7 +158,7 @@ def execute(run, request_path):
         settle(run, op, "0")
         raise
     if receipt.is_file():
-        settle(run, op, read(receipt)["actual_usd"])
+        settle(run, op, read_json(receipt)["actual_usd"])
     else:
         print(f"No bill yet for {op}; {maximum} USD remains reserved until settlement", file=sys.stderr)
     return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode

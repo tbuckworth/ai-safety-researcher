@@ -34,5 +34,9 @@ def atomic_write(path: Path, text: str) -> None:
             tmp.unlink(missing_ok=True)
 
 
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def write_json(path: Path, value) -> None:
     atomic_write(path, json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n")

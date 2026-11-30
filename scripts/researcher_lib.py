@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Pure-logic helpers for the autonomous researcher wrapper (researcher-cron.sh).
+"""Workflow helpers for the autonomous researcher wrapper (researcher-cron.sh).
 
-The bash wrapper owns every side effect (gh, git, email). This module owns the
-decisions, one subcommand each:
+The Bash wrapper handles GitHub, Git and email. This module determines workflow
+outcomes and records run settings through the following subcommands:
 
   state-field        one field of a state.md frontmatter
   terminal-statuses  the workflow statuses that end a run
@@ -558,7 +558,7 @@ def compute_outcome(run_dir: Path, *, status: str, timed_out: bool, publish_stat
     quote from the run directory: the `**Outcome**` line of next-steps.md
     (`findings`), its ranked step titles and the results audit's disposition
     (`audit`), each empty when the file is missing. Reads the run directory,
-    state.md for a pause or a finished run without paper/paper.pdf; writes nothing.
+    state.md for a pause or a finished run without paper/paper.pdf. Spending totals are read under the journal lock.
     Raises OSError when a file it reads cannot be read.
     """
     experiments = scan_experiments(run_dir)
@@ -863,7 +863,8 @@ def resume_settings(saved: dict[str, str | None], given: dict[str, str], *, chan
 
     `given` holds the RUN_SETTINGS this launch's environment sets. Each saved
     setting it does not give is returned to restore (None: unset); a setting
-    the run did not save keeps the launch's value. A given setting that differs
+    the run did not save keeps the launch's value, except that historical runs
+    need authorization to increase an absent spending allowance. A setting that differs
     from its saved value is a change, accepted, as {setting, from, to,
     accepted_by}, when `change_allowed_by` names who may change the run's
     settings, or, for RESEARCHER_BACKEND alone, when `backend_switch_allowed`.

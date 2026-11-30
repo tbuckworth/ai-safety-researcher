@@ -139,13 +139,14 @@ apply_compute_budget() {
         echo "ERROR: RESEARCHER_COMPUTE_BUDGET_USD must be a whole number of US dollars (0 or more, no leading zeros), got '${budget}'." >&2
         return 2
     fi
-    if [[ "$COMPUTE_PROFILE" == *"{{budget_usd}}"* ]]; then
-        if [ "$budget" = 0 ] && [ "$COMPUTE_PROFILE_NAME" != local ]; then
+    if [[ "$COMPUTE_PROFILE" == *"{{requires_budget}}"* ]]; then
+        if [ "$budget" = 0 ]; then
             echo "ERROR: the ${COMPUTE_PROFILE_NAME} compute profile is paid: set RESEARCHER_COMPUTE_BUDGET_USD to a positive allowance for the whole run, in US dollars." >&2
             return 2
         fi
-        COMPUTE_PROFILE="${COMPUTE_PROFILE//"{{budget_usd}}"/"$budget"}"
+        COMPUTE_PROFILE="${COMPUTE_PROFILE//"{{requires_budget}}"/}"
     fi
+    COMPUTE_PROFILE="${COMPUTE_PROFILE//"{{budget_usd}}"/"$budget"}"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

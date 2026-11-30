@@ -538,6 +538,63 @@ STATE
     fi
 }
 
+new_case amend-finished-run
+write_run 2026-01-28-amend 11 complete
+RUN="${OUT}/2026-01-28-amend"
+mkdir -p "${RUN}/experiments/exp-001" "${RUN}/audit" "${RUN}/reviews"
+printf '# Original plan\n' > "${RUN}/experiments/exp-001/plan.md"
+printf '# Original criterion\n' > "${RUN}/success-criteria.md"
+printf '## Verdict: INCONCLUSIVE\n' > "${RUN}/experiments/exp-001/results.md"
+printf 'exp-001 raw observations\n' > "${RUN}/experiments/exp-001/raw.jsonl"
+printf '# Original audit\n' > "${RUN}/audit/results-audit.md"
+printf '# Original draft\n' > "${RUN}/briefing.md"
+printf '{"outcome":"no-results","status":"complete"}\n' > "${RUN}/run-outcome.json"
+printf 'original delivery\n' > "${RUN}/.email-sent"
+printf '%s\n' '{"id":"judge-amendment","experiment":"exp-001","direction":"Amend the judge and keep the original criterion.","lockbox":"Draw a new confirmation set disjoint from both earlier scored sets. Freeze the judge before opening it."}' > "${CASE_DIR}/amendment.json"
+run_researcher RESEARCHER_RUN_DIR="$RUN" "RESEARCHER_AMENDMENT_FILE=${CASE_DIR}/amendment.json" \
+    RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true MOCK_LIMIT_AT_STEP=6
+assert_eq "$RC" 3 "amendment resumes the same run at design"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" 6 "design is the first step"
+HISTORY="${RUN}/superseded/amendment-judge-amendment"
+assert_grep 'INCONCLUSIVE' "${HISTORY}/experiments/exp-001/results.md"
+assert_grep 'raw observations' "${HISTORY}/experiments/exp-001/raw.jsonl"
+assert_grep 'Original audit' "${HISTORY}/audit/results-audit.md"
+assert_grep 'original delivery' "${HISTORY}/.email-sent"
+[ ! -e "${RUN}/experiments/exp-001/results.md" ] || fail "superseded result remains active"; ok
+
+new_case amend-and-republish
+run_researcher RESEARCHER_OWNER=mock-owner MOCK_VERDICT=INCONCLUSIVE -- "Original judge study"
+assert_eq "$RC" 4 "original experiment remains inconclusive"
+study_runs=("$OUT"/*/state.md)
+RUN=$(dirname "${study_runs[0]}")
+published=$(cat "${RUN}/.repo_url")
+original_head=$(git -C "$RUN" rev-parse HEAD)
+printf 'original fixed data\n' > "${RUN}/experiments/exp-001/retained-preparation.jsonl"
+printf '%s\n' '{"id":"fresh-judge","experiment":"exp-001","direction":"Revise the judge while retaining the criterion.","lockbox":"Use a fresh disjoint set and freeze the judge before disclosure."}' > "${CASE_DIR}/amendment.json"
+: > "${CASE_DIR}/steps.log"
+run_researcher "RESEARCHER_RUN_DIR=$RUN" "RESEARCHER_AMENDMENT_FILE=${CASE_DIR}/amendment.json" RESEARCHER_OWNER=mock-owner
+assert_eq "$RC" 0 "prospective amendment completed and published"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "6 7 8 9 10 11" "only the amended workflow ran"
+assert_eq "$(cat "${RUN}/.repo_url")" "$published" "published branch retained"
+git -C "$RUN" merge-base --is-ancestor "$original_head" HEAD || fail "publication dropped the original branch history"
+ok
+assert_grep '^## Verdict: PASS$' "${RUN}/experiments/exp-001/results.md"
+HISTORY="${RUN}/superseded/amendment-fresh-judge"
+assert_grep '^## Verdict: INCONCLUSIVE$' "${HISTORY}/experiments/exp-001/results.md"
+assert_grep '^original fixed data$' "${HISTORY}/experiments/exp-001/retained-preparation.jsonl"
+if [ ! -s "${HISTORY}/.email-sent" ] || [ ! -s "${RUN}/.email-sent" ]; then
+    fail "original and new deliveries were not retained"
+fi
+ok
+if git -C "$RUN" ls-files --error-unmatch superseded/amendment-fresh-judge/.email-sent > /dev/null 2>&1; then
+    fail "the original private delivery receipt was published"
+fi
+ok
+run_researcher "RESEARCHER_RUN_DIR=$RUN" "RESEARCHER_AMENDMENT_FILE=${CASE_DIR}/amendment.json" RESEARCHER_OWNER=mock-owner
+assert_eq "$RC" 2 "a completed amendment cannot be replayed"
+assert_grep 'amendment has already finished' "${CASE_DIR}/stdout.log"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "6 7 8 9 10 11" "replay performed no work"
+
 # A stale approval returns to design once and then holds, before any real
 # experiment step, even if the planning hub repeatedly claims it is ready.
 new_case stale-methods

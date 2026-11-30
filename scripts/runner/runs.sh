@@ -388,6 +388,10 @@ pinned_run() {
     fi
     status=$(state_field "${PIN_RUN_DIR}/state.md" status)
     mode=$(state_field "${PIN_RUN_DIR}/state.md" mode)
+    if [ -n "${AMENDMENT_FILE:-}" ] && [ "$mode" = autonomous ]; then
+        printf '%s\n' "${PIN_RUN_DIR%/}"
+        return 0
+    fi
     if is_terminal_status "$status" || { [ -n "$mode" ] && [ "$mode" != "autonomous" ]; }; then
         log "ERROR: RESEARCHER_RUN_DIR=${PIN_RUN_DIR} is not a resumable autonomous run (status '${status}', mode '${mode:-?}')." >&2
         return 1

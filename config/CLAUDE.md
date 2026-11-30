@@ -13,7 +13,6 @@ environment winning over it, `RESEARCHER_CONFIG_FILE`, the errors) is in
   which is joined into one line. In it, `{{paid_compute}}` stands for
   `paid-compute.md` and `{{budget_usd}}` for the run's budget in US dollars. A preset with
   `{{requires_budget}}` requires a positive allowance.
-- `openrouter-judge.json`: the permitted text-grading model, provider, token limits
-  and price ceilings used by `scripts/paid_judge.py` (see `docs/PAID-JUDGE.md`).
+- `openrouter-judge.json`: the text judge route and spending limits (see `docs/PAID-JUDGE.md`).
 - `paid-compute.md`: the rules every paid preset shares, included where the
   preset has `{{paid_compute}}`.

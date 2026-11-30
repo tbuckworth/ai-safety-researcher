@@ -7,7 +7,9 @@ import shutil
 import sys
 from pathlib import Path
 
-from methods_review import approval_target, checked_approval, load_receipt, packet, receipt_path
+from methods_review import (
+    approval_target, checked_approval, load_receipt, packet, prospective_approval_error, receipt_path,
+)
 from researcher_files import atomic_write
 from researcher_lib import MEASUREMENT_REPAIR_DIR, parse_preflight, parse_verdict, scan_experiments
 
@@ -27,13 +29,10 @@ def approved_revision(run: Path, experiment: str) -> str:
     approval = checked_approval(run, revision, actor, path)
     if approval["reviews"][0]["decision"] != "approve":
         raise ValueError("measurement repair requires an explicit methods approval")
-    earlier_results = approval.get("results_already_present")
     order = json.loads(target.documents["methods-order.json"])
-    if (not isinstance(earlier_results, list) or any(name not in order for name in earlier_results)
-            or len(set(earlier_results)) != len(earlier_results)):
-        raise ValueError("methods approval lacks a valid prior-results record")
-    if experiment in earlier_results:
-        raise ValueError("the original experiment lacks prospective approval")
+    reason = prospective_approval_error(approval, experiment, order)
+    if reason:
+        raise ValueError(reason)
     return revision
 
 

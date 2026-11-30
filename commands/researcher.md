@@ -169,20 +169,23 @@ Do this yourself; no agent needed.
 
 ## Step 6: Write and challenge the methods
 
+If comparisons may proceed independently, record each comparison's earlier
+prerequisites in `methods-dependencies.json` as described in WORKFLOW.md.
+
 Follow Step 6 of `${CLAUDE_PLUGIN_ROOT}/docs/WORKFLOW.md`. Write the concrete ordered plan files. As hub, call `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" plan RUN`. Read the three independent reviews and answer their open blocking findings as WORKFLOW.md's Review Ledger describes. Record design-time limitation triage and the revision. Re-review an edited plan, up to the round cap; when `plan` exits 5, go to Step 7 with the revision it prints, first restoring any file edited since that round from the `methods` of `reviews/plan/<revision>.json`.
 
 ## Step 7: Present the methodology decision
 
-Show the decision and exact revision as specified in WORKFLOW.md Step 7. Offer approval, revision or stop, using buttons in email. Wait for Titus. Incorporate requested changes and return to Step 6 for a fresh review, in a new cycle (`plan RUN --new-cycle REASON`, citing his reply), before showing a revised decision.
+Show the decision and exact revision as specified in WORKFLOW.md Step 7. Offer approval, revision or stop, using buttons in email. While a decision is pending, use `eligible-experiments RUN` to check previously approved work. Dispatch only eligible comparisons through Step 9 and wait for Titus on deferred work. Incorporate requested changes and return to Step 6 for a fresh review, in a new cycle (`plan RUN --new-cycle REASON`, citing his reply), before showing a revised decision.
 
 ## Step 8: Record approval
 
-For an explicit approval of that revision, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" approve-human RUN REVISION`. Record the stopping conditions already agreed and set `fail_fast_agreement`. Only a successful `verify RUN` admits execution. A stop produces a decision record and, if there is evidence to report, an audit and write-up.
+For an explicit approval of that revision, run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" approve-human RUN REVISION`. Record the stopping conditions already agreed and set `fail_fast_agreement`. A study-wide stop writes `methods-stop.md` and goes to the retained-evidence audit and write-up when applicable.
 
 ## Step 9: Execute Experiments
 
 1. For each experiment in lambda order:
-   a. Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" verify RUN` immediately before each launch, including on resume. Use the approved file in the order in `methods-order.json` and mark `experiments/<id>/started`. If verification fails, return to Step 6 before executing.
+   a. Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" verify-experiment RUN ID --start` immediately before each launch. It checks eligibility and records the start. Recover the existing job when a start is already recorded. Record deferred comparisons and continue with eligible ones. Return deferred design changes to Step 6.
    b. **Spawn experiment agent**:
       ```
       Task(subagent_type="researcher:experiment", prompt="""
@@ -209,6 +212,9 @@ For an explicit approval of that revision, run `python3 "${CLAUDE_PLUGIN_ROOT}/s
 3. **On PASS**:
    - If possible, spawn next experiment AND a report-section writer in parallel.
    - Continue in lambda order.
+
+For retained-data audits of a disputed plan, distinguish a comparison's
+verified prospective dispatch from observations without prospective approval.
 
 4. Update `state.md` after each experiment.
 

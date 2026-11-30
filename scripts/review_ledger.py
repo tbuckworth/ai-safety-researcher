@@ -26,6 +26,7 @@ non-blocking finding into a blocking one on unchanged material.
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import re
 from pathlib import Path
 
 from researcher_files import write_json
@@ -38,10 +39,20 @@ FIRST_CYCLE_REASON = "first review of this stage"
 # Each finding a receipt records (Ledger.record_round) has these keys and "reopens";
 # a new finding also names its "sources".
 RECEIPT_FINDING_KEYS = frozenset({"id", "status", "blocking", "title", "text"})
-NEW_FINDING_KEYS = frozenset({"blocking", "title", "text", "reopens", "sources"})
+NEW_FINDING_KEYS = frozenset({"blocking", "title", "text", "reopens", "sources", "comparisons"})
 # Why a finding a reviewer marked blocking was recorded as non-blocking.
 CERTIFIED = ("its sources were all reviewed unchanged in an earlier round of this stage, and it reopens no "
              "settled finding: a later round blocks only on material changed since it was reviewed (certified range)")
+
+
+def comparison_scope(finding: dict) -> list[str]:
+    """Legacy or malformed scopes conservatively concern the whole study."""
+    scope = finding.get("comparisons")
+    if (isinstance(scope, list) and scope and
+            (scope == ["*"] or all(isinstance(item, str) and re.fullmatch(r"exp-[A-Za-z0-9_-]+", item)
+                                    for item in scope)) and len(set(scope)) == len(scope)):
+        return scope
+    return ["*"]
 
 
 def _text(value, label: str) -> str:
@@ -163,7 +174,8 @@ class Ledger:
         return [f["id"] for f in self.findings
                 if any(e["by"] == "hub" and e["after_round"] >= round_number for e in f["events"])]
 
-    def response_schema(self, template: dict, role: str, sources: list[str], settled_elsewhere: list[str]) -> dict:
+    def response_schema(self, template: dict, role: str, sources: list[str], settled_elsewhere: list[str],
+                        comparisons: list[str]) -> dict:
         """The verdict schema for `role`'s next review: it must re-check each of its
         open findings by id, a new finding names its sources among the reviewed
         inputs `sources`, and it may reopen only a settled finding, of this stage
@@ -177,6 +189,7 @@ class Ledger:
         new = schema["properties"]["new_findings"]["items"]["properties"]
         new["reopens"]["enum"] = ["", *self.settled_ids(), *settled_elsewhere]
         new["sources"]["items"]["enum"] = list(sources)
+        new["comparisons"]["items"]["enum"] = ["*", *comparisons]
         return schema
 
     def context(self) -> str:
@@ -186,10 +199,11 @@ class Ledger:
             status, blocking = self.status(finding)
             shown.append({"id": finding["id"], "raised_by": finding["role"], "title": finding["title"],
                           "reopens": finding["reopens"], "status": status, "blocking": blocking,
-                          "history": finding["events"]})
+                          "comparisons": comparison_scope(finding), "history": finding["events"]})
         return json.dumps(shown, ensure_ascii=False, indent=1)
 
-    def check_response(self, role: str, response: dict, sources: list[str], settled_elsewhere: list[str]) -> dict:
+    def check_response(self, role: str, response: dict, sources: list[str], settled_elsewhere: list[str],
+                        comparisons: list[str]) -> dict:
         """Validate a reviewer's structured response against this ledger, the
         reviewed inputs `sources` and the settled findings of the stages it builds on."""
         if not isinstance(response, dict) or set(response) != {"decision", "summary", "rechecks", "new_findings"}:
@@ -211,7 +225,7 @@ class Ledger:
         settled = [*self.settled_ids(), *settled_elsewhere]
         for index, finding in enumerate(new):
             if not isinstance(finding, dict) or set(finding) != NEW_FINDING_KEYS:
-                raise ValueError(f"new finding {index + 1} must give blocking, title, text, reopens and sources")
+                raise ValueError(f"new finding {index + 1} must give blocking, title, text, reopens, sources and comparisons")
             _flag(finding["blocking"], f"new finding {index + 1}")
             _text(finding["title"], f"new finding {index + 1} title")
             _text(finding["text"], f"new finding {index + 1}")
@@ -220,6 +234,9 @@ class Ledger:
             if (not isinstance(finding["sources"], list)
                     or not all(isinstance(name, str) and name in sources for name in finding["sources"])):
                 raise ValueError(f"new finding {index + 1}: sources must name reviewed inputs")
+            scope = finding["comparisons"]
+            if scope != comparison_scope(finding) or (scope != ["*"] and any(item not in comparisons for item in scope)):
+                raise ValueError(f"new finding {index + 1}: comparisons must name reviewed comparisons or only '*'")
         return response
 
     def record_round(self, revision: str, reports: list[tuple[str, dict]], cycle_reason: str | None,
@@ -260,12 +277,12 @@ class Ledger:
                 event = {"by": "reviewer", "round": number, **check, **flag}
                 finding["events"].append(event)
                 findings.append({"id": finding_id, "title": finding["title"], "reopens": finding["reopens"],
-                                 **{k: v for k, v in event.items() if k not in ("by", "round")}})
+                                 "comparisons": comparison_scope(finding), **{k: v for k, v in event.items() if k not in ("by", "round")}})
             for new in response["new_findings"]:
                 finding_id = f"{self.stage}-{len(self.findings) + 1}"
                 flag = {"blocking": new["blocking"]} if new["reopens"] else certified(new["blocking"], new["sources"])
                 self.findings.append({"id": finding_id, "role": role, "title": new["title"], "reopens": new["reopens"],
-                                      "sources": new["sources"],
+                                      "sources": new["sources"], "comparisons": new["comparisons"],
                                       "events": [{"by": "reviewer", "round": number, "status": "open",
                                                   "text": new["text"], **flag}]})
                 findings.append({"id": finding_id, "status": "open", **new, **flag})

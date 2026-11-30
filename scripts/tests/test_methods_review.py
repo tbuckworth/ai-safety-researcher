@@ -37,6 +37,8 @@ else:
     sources = [n for n in os.environ["SOURCES"].split(",") if n] if "SOURCES" in os.environ else allowed
     new = [{"blocking": blocking, "title": "Split", "text": "One fixed split",
             "reopens": os.environ.get("REOPENS", ""), "sources": sources}]
+    if "comparisons" in schema["properties"]["new_findings"]["items"]["properties"]:
+        new[0]["comparisons"] = os.environ.get("COMPARISONS", "*").split(",")
     output.write_text(json.dumps({"decision": decision, "summary": "Scope justified",
                                   "rechecks": rechecks, "new_findings": new}))
 print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "output_tokens": 5}}))
@@ -84,6 +86,117 @@ class ReviewTest(unittest.TestCase):
     def draft(self, text):
         self.write("briefing.md", text)
         self.write("review-figures.json", '{"figures":[],"reason":"Text-only briefing."}')
+
+    def test_a_scoped_objection_leaves_an_unchanged_approved_comparison_eligible(self):
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":["exp-f01"]}')
+        self.invoke("plan")
+        self.invoke("approve-auto")
+        self.invoke("verify-experiment", "exp-f02", code=1)
+        self.revise_plan("A revised measurement in the downstream comparison.")
+        self.env.update(DECISION="revise", COMPARISONS="exp-f02", SOURCES="experiments/exp-f02/plan.md")
+        revision = self.invoke("plan")
+        self.invoke("approve-auto", code=3)
+        self.assertEqual(self.ledger("approval")["findings"][-1]["comparisons"], ["exp-f02"])
+        receipt = json.loads((self.run / "reviews" / "approval" / f"{revision}.json").read_text())
+        self.assertEqual(receipt["reviews"][0]["findings"][-1]["comparisons"], ["exp-f02"])
+        self.invoke("verify-experiment", "exp-f01")
+        self.invoke("verify-experiment", "exp-f02", code=1)
+        self.assertEqual(self.invoke("eligible-experiments"), "exp-f01")
+        self.invoke("verify-experiment", "exp-f01", "--start")
+        dispatch = json.loads((self.run / "experiments/exp-f01/started").read_text())
+        self.assertEqual(dispatch["comparison"], "exp-f01")
+        self.assertEqual(dispatch["reviewed_revision"], revision)
+        self.assertIn("method-spec.md", dispatch["inputs"])
+        self.assertNotIn("experiments/exp-f02/plan.md", dispatch["inputs"])
+        self.invoke("verify-experiment", "exp-f01", "--start", code=1)
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS")
+        self.invoke("eligible-experiments", code=1)
+        self.env["DECISION"] = "approve"
+        self.invoke("evidence")
+        self.assertIn("Verified prospective dispatch for exp-f01", self.records()[-1]["prompt"])
+
+    def test_unscoped_or_study_wide_objections_prevent_partial_execution(self):
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":[]}')
+        self.invoke("plan")
+        self.invoke("approve-auto")
+        self.revise_plan("Changed downstream measurement.")
+        self.env.update(DECISION="revise", SOURCES="experiments/exp-f02/plan.md")
+        self.invoke("plan")
+        self.invoke("approve-auto", code=3)
+        self.invoke("verify-experiment", "exp-f01", code=1)
+        ledger = self.ledger("approval")
+        del ledger["findings"][-1]["comparisons"]
+        self.write("reviews/approval/ledger.json", json.dumps(ledger))
+        self.invoke("verify-experiment", "exp-f01", code=1)
+
+    def test_partial_execution_preserves_an_interactive_approval(self):
+        self.mode("interactive")
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":[]}')
+        approved = self.invoke("plan")
+        self.invoke("approve-human", approved)
+        self.env.update(DECISION="revise", COMPARISONS="exp-f02", SOURCES="experiments/exp-f02/plan.md")
+        self.revise_plan("Changed downstream measurement.")
+        self.invoke("verify-experiment", "exp-f01", "--start")
+        dispatch = json.loads((self.run / "experiments/exp-f01/started").read_text())
+        self.assertEqual(dispatch["approval_file"], f"{approved}.json")
+        self.invoke("verify-experiment", "exp-f02", code=1)
+        self.write("methods-stop.md", "Titus stopped the study.")
+        self.invoke("verify-experiment", "exp-f01", code=1)
+
+    def test_dispatch_receipt_keeps_the_prerequisite_evidence_it_relied_on(self):
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":["exp-f01"]}')
+        self.invoke("plan")
+        self.invoke("approve-auto")
+        self.invoke("verify-experiment", "exp-f01", "--start")
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
+        self.invoke("verify-experiment", "exp-f02", "--start", code=1)
+        self.write("experiments/exp-f01/preflight.md", "| method-fidelity | PASS | fixture |\n")
+        self.invoke("verify-experiment", "exp-f02", "--start")
+        self.write("experiments/exp-f02/results.md", "## Verdict: PASS\n")
+        self.invoke("evidence")
+        self.assertIn("Verified prospective dispatch for exp-f02", self.records()[-1]["prompt"])
+        self.write("experiments/exp-f01/results.md", "## Verdict: FAIL\n")
+        self.invoke("evidence")
+        self.assertIn("Scoped dispatch for exp-f02 could not be verified", self.records()[-1]["prompt"])
+
+    def test_later_evidence_objection_blocks_dependents_despite_exact_approval(self):
+        self.write("methods-order.json", '["exp-f01","exp-f02","exp-f03"]')
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":["exp-f01"],"exp-f03":[]}')
+        self.write("experiments/exp-f03/plan.md", "An independent comparison.")
+        self.env.update(DECISION="revise", COMPARISONS="exp-f02")
+        self.invoke("plan")
+        self.env["DECISION"] = "approve"
+        self.invoke("approve-auto")
+        self.invoke("verify-experiment", "exp-f01", "--start")
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
+        self.write("experiments/exp-f01/preflight.md", "| method-fidelity | PASS | fixture |\n")
+        self.invoke("verify-experiment", "exp-f02")
+        self.env.update(DECISION="revise", COMPARISONS="exp-f01", SOURCES="experiments/exp-f01/results.md")
+        self.invoke("evidence", code=3)
+        self.invoke("verify-experiment", "exp-f02", "--start", code=1)
+        self.assertFalse((self.run / "experiments/exp-f02/started").exists())
+        self.invoke("verify-experiment", "exp-f03", "--start")
+
+    def test_legacy_dispatch_honors_a_recorded_study_stop(self):
+        self.invoke("plan")
+        self.invoke("approve-auto")
+        self.write("methods-stop.md", "Titus stopped the study.")
+        self.invoke("verify", code=1)
+        self.invoke("verify-experiment", "exp-f01", "--start", code=1)
+        self.assertFalse((self.run / "experiments/exp-f01/started").exists())
+
+    def test_scoped_dispatch_respects_an_earlier_human_handoff(self):
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":[]}')
+        approved = self.invoke("plan")
+        self.mode("interactive")
+        self.invoke("approve-human", approved)
+        self.env.update(DECISION="revise", COMPARISONS="exp-f02", SOURCES="experiments/exp-f02/plan.md")
+        self.revise_plan("Changed downstream measurement.")
+        self.invoke("verify-experiment", "exp-f01", "--start")
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
+        self.env["DECISION"] = "approve"
+        self.invoke("evidence")
+        self.assertIn("Verified prospective dispatch for exp-f01", self.records()[-1]["prompt"])
 
     def test_check_methods_brief_before_asking_for_approval(self):
         brief = ("Should the new wording change the score? See [the methods](method-spec.md).\n"
@@ -720,7 +833,7 @@ class ReviewTest(unittest.TestCase):
                                 env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
 
-    def test_amendment_requires_fresh_prospective_approval_and_lockbox_evidence(self):
+    def amend_inconclusive_study(self):
         self.write("state.md", "---\nmode: autonomous\nstatus: complete\ncurrent_step: 11\n---\n")
         self.write("run-outcome.json", '{"status":"complete","outcome":"no-results"}')
         self.write("experiments/exp-f01/results.md", "## Verdict: INCONCLUSIVE\n")
@@ -732,6 +845,23 @@ class ReviewTest(unittest.TestCase):
         for arguments in ([], ["--activate"]):
             result = subprocess.run(amend + arguments, env=self.env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_amended_approval_refuses_invalid_prior_result_ids(self):
+        self.amend_inconclusive_study()
+        self.write("experiments/exp-f01/plan.md", "Freeze the new judge before disclosure.")
+        self.write("fresh-lockbox-plan.md", "Freeze a disjoint set before scoring.")
+        revision = self.invoke("plan")
+        self.invoke("approve-auto")
+        self.assertEqual(self.invoke("verify"), revision)
+        path = self.run / "reviews" / "approval" / f"{revision}.json"
+        receipt = json.loads(path.read_text())
+        for earlier in (["exp-unknown"], ["exp-f02", "exp-f02"]):
+            with self.subTest(earlier=earlier):
+                path.write_text(json.dumps(receipt | {"results_already_present": earlier}))
+                self.invoke("verify", code=1)
+
+    def test_amendment_requires_fresh_prospective_approval_and_lockbox_evidence(self):
+        self.amend_inconclusive_study()
         self.invoke("plan", code=1)  # The unmodified prerequisite cannot be approved.
         self.write("experiments/exp-f01/plan.md", "Freeze the new judge before disclosure.")
         self.invoke("plan", code=1)  # The reviewed lockbox protocol is required.

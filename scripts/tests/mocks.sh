@@ -201,9 +201,9 @@ new='[]'
 if [ "$decision" = revise ]; then
     new='[{"blocking":true,"title":"Mock objection","text":"The draft overstates the result.","reopens":""}]'
 fi
-jq -n --arg decision "$decision" --argjson new "$new" --slurpfile schema "$schema" \
+jq -n --arg decision "$decision" --arg scope "${MOCK_COMPARISONS:-*}" --argjson new "$new" --slurpfile schema "$schema" \
     '{decision: $decision, summary: "Mock review completed.",
-      new_findings: ($new | map(.sources = $schema[0].properties.new_findings.items.properties.sources.items.enum)),
+      new_findings: ($new | map(.sources = $schema[0].properties.new_findings.items.properties.sources.items.enum | .comparisons = ($scope | split(",")))),
       rechecks: ($schema[0].properties.rechecks.required
                  | map({key: ., value: {status: "resolved", blocking: true, text: "Resolved."}}) | from_entries)}' \
     > "$output"
@@ -235,7 +235,16 @@ case "$step" in
             rc=4  # the former rule: a second request for revision ended the proposal
         fi
         case "$rc" in
-            0|5) ;;  # approved, or the approval round cap: the experiments run on this revision
+            0) ;;
+            5)
+                if [ -f "${run}/methods-dependencies.json" ]; then
+                    if python3 "$MOCK_REVIEW_HELPER" eligible-experiments "$run"; then
+                        echo "8 methods_partial_at_cap" > "${run}/.mock-state"
+                    else
+                        echo "9 methods_declined" > "${run}/.mock-state"
+                    fi
+                fi
+                ;;
             3)
                 # Answer the approver's open blocking findings and revise the plan in Step 6.
                 for id in $(jq -r '.findings[] | select(.events[-1].by == "reviewer" and .events[-1].status == "open"

@@ -7,15 +7,21 @@ flowchart TD
     H[Claude or Codex orchestrator] --> Q[1 Clarify the decision]
     Q --> S[2 Search literature] --> N[3 Assess novelty]
     N --> C[4 Define criteria] --> D[5 Order experiments]
-    D --> M[6 Write methods and commission three Codex critiques]
-    M --> B[7 Prepare short methods decision]
+    D --> M[6 Write methods and commission three private Codex critiques]
+    M --> V{More private revisions within the review cap?}
+    V -->|Revise and re-review| M
+    V -->|Ready or plan cap reached| B[7 Prepare short methods decision]
     B --> A{8 Approve this revision?}
     T[Titus in interactive mode] --> A
     U[Separate reviewer in automatic mode] --> A
-    A -->|Revise| M
+    A -->|Revise| G{Previously approved work still eligible?}
+    G -->|Yes| E[9 Verify and dispatch eligible experiments]
+    G -->|None eligible and rounds remain| M
+    G -->|None eligible at scoped approval cap| R[10 Results auditor and Codex evidence reviewer]
     A -->|Stop| F[Write rationale and next steps]
-    A -->|Approve| E[9 Verify and execute in order]
-    E --> R[10 Results auditor and Codex evidence reviewer]
+    A -->|Approve| E
+    E -->|Deferred methods and review rounds remain| M
+    E --> R
     R -->|Approved repair| E
     R -->|Material change| M
     R --> P[11 Report and final reader]
@@ -23,7 +29,10 @@ flowchart TD
     P -->|Accepted draft| Z[Release findings]
 ```
 
-The hub dispatches each leaf and owns all user dialogue. The three plan reviewers see the same inputs independently. The separate automatic approver sees their disagreements. See the [workflow](WORKFLOW.md) for loop limits and the [agent inventory](ARCHITECTURE.md#agent-inventory) for responsibilities.
+The three plan reviewers see the same inputs independently. The separate
+automatic approver sees their disagreements. See the [workflow](WORKFLOW.md#scoped-comparison-dispatch)
+for which experiments can proceed and the [agent inventory](ARCHITECTURE.md#agent-inventory)
+for responsibilities.
 
 ## Fail-Fast Lambda Ordering
 

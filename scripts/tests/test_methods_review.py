@@ -374,7 +374,7 @@ class ReviewTest(unittest.TestCase):
         self.invoke("presentation")
         self.invoke("verify-presentation")
         args = self.records()[-1]["args"]
-        self.assertEqual(args[args.index("--image") + 1], str(self.run / "paper/figures/primary.png"))
+        self.assertTrue((self.run / "paper/figures/primary.png").samefile(args[args.index("--image") + 1]))
         self.write("paper/figures/primary.png", "changed")
         self.invoke("verify-presentation", code=1)
         self.write("review-figures.json", '{"figures":["../external.png"],"reason":""}')

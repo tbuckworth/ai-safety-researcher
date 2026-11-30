@@ -104,7 +104,7 @@ and `scripts/kb-init.sh` exit 1, as on their other errors.
 | `RESEARCHER_RUNNER_DIR` | The checkout of this repository that runs autonomous runs; `/researcher-continue` launches its `scripts/researcher-cron.sh` |
 | `RESEARCHER_CLAUDE_BIN` / `RESEARCHER_CODEX_BIN` | The agent CLIs |
 | `RESEARCHER_BACKEND`, the models and the Codex execution controls | See [Agent Backend and Models](#agent-backend-and-models) |
-| `RESEARCHER_COMPUTE_PROFILE` | See [Compute Profile](#compute-profile-hardware-agnostic) |
+| `RESEARCHER_COMPUTE_PROFILE` / `RESEARCHER_COMPUTE_BUDGET_USD` | See [Compute Profile](#compute-profile-hardware-agnostic) |
 | `RESEARCHER_MAX_EXPERIMENTS` | Most experiments in a run |
 | `RESEARCHER_EXPERIMENT_MINUTES` | Per-experiment time target, in minutes of compute |
 | `RESEARCHER_MAX_FILE_MB` | Files at or above this size stay local instead of being committed (GitHub rejects files over 100 MB, failing the whole push); experiments keep files under it |
@@ -208,11 +208,10 @@ the dedicated trusted desktop. For a constrained run, choose
 `workspace-write`; expect dependency downloads or writes outside the run
 directory to fail unless separately provisioned.
 
-Neither backend has a runner-level dollar cap: the runner passes Claude no
-`--max-budget-usd`, and Codex has no equivalent. Spending is bounded by the
-compute profile (a paid preset carries the run's budget), the experiment cap,
-the retry cap and the run timeout. If you need a strict monetary limit, set a
-spending limit on the provider account or project.
+The [experiment spending allowance](#compute-profile-hardware-agnostic) covers
+purchases made for experiments. Orchestration uses the selected Claude or Codex
+login. The runner passes Claude no `--max-budget-usd` for its own sessions,
+and Codex has no equivalent.
 
 ### Operational overrides
 
@@ -236,7 +235,8 @@ spending limit on the provider account or project.
 | `RESEARCHER_STEP_ATTEMPTS` | Attempts at a step that ends without advancing (default 3), after which the run is marked `failed` |
 | `RESEARCHER_RETRY_DELAY_SECONDS` | Delay between provider retries |
 | `RESEARCHER_JOB_WAIT_CMD` | A run setting (see [Resuming a run](#resuming-a-run)): a command printing outstanding external job ids for the run (`{run_id}` substituted). It exits 0 with its answer (no output: no jobs); a non-zero exit is an error, logged with its stderr, and the answer is unknown. While it prints anything or cannot answer, a non-advancing step waits instead of spending an attempt. Set automatically by the `mats` profile |
-| `RESEARCHER_RUN_DIR` | Resume exactly this run directory, or exit 2 if it is finished, missing or interactive; never another unfinished run or the queue |
+| `RESEARCHER_RUN_DIR` | Resume exactly this run directory. A finished run requires an explicit [methods amendment](#amending-a-finished-study). |
+| `RESEARCHER_AMENDMENT_FILE` | Operator request to restart design in a pinned, finished autonomous run with outcome `no-results`. |
 | `RESEARCHER_NO_RESUME=true` | Start fresh (with `RESEARCHER_ISSUE` or the queue) without resuming any unfinished run |
 | `RESEARCHER_OWNER` | Mark the runs this caller creates (`owner:` in `state.md`, kept through every step). A run with an owner is resumed only by a caller with the same `RESEARCHER_OWNER` or through `RESEARCHER_RUN_DIR`, never by a plain cron run. agent-board's spare launcher sets `agent-spare` |
 | `RESEARCHER_ALLOW_CONFIG_CHANGE=true` | Let a resume set a run setting to a value other than the one the run saved (the run's owner may without it); see [Resuming a run](#resuming-a-run) |
@@ -256,7 +256,7 @@ The hub clarifies scope from the topic or issue, conducts the search, checks nov
 
 Each critique and approval is saved under `reviews/` in the run directory. The plan receipt preserves the text of the reviewed methods. Approval records when it was given and which experiments already had results. Model review receipts record the decision, elapsed time and token usage when the CLI provides it. With one audit round and no revisions, the three initial reviewer calls run in parallel. The automatic approver and final reader are sequential gates. The evidence reviewer can run alongside the empirical auditor. A cache hit reuses the receipt for the same revision. Each review stage also keeps a ledger of its findings, which every later round of that stage sees, and a later round blocks only on material changed since an earlier one reviewed it ([Review Ledger](WORKFLOW.md#review-ledger)).
 
-A review cap ends a loop, never the run. The automatic approver may ask for a revision in each of its `RESEARCHER_MAX_REVIEW_ROUNDS` rounds; each request is answered and the plan reviewed again in a new cycle. When it still asks for revision in its last round, the experiments run on the revision it reviewed, and its open blocking findings are reported as limitations. When the final reader reaches its round cap with blocking findings open, the runner releases the last draft it read and lists those findings in `open-review-findings.md` and in the outcome, which the email and the issue comment carry; the run finishes and sends its email. The evidence round the runner records at release still runs at that cap, since a report step may have edited the evidence after the last one; how its receipt and findings go with the released draft is in [Review Ledger](WORKFLOW.md#review-ledger). Only a stated stop, an error, a timeout, a budget or a guard hold stops or pauses a run, and results stop experiments only through the stopping rules the approver accepted (WORKFLOW.md Step 9).
+A review cap ends a loop. The automatic approver may ask for a revision in each of its `RESEARCHER_MAX_REVIEW_ROUNDS` rounds; each request is answered and the plan reviewed again in a new cycle. When it still asks for revision in its last round, ordinary experiments run on the reviewed revision with the open blocking findings reported as limitations. A [prospective amendment](#amending-a-finished-study) needs affirmative approval and goes to the retained-evidence audit at the approval cap if that approval is absent. When the final reader reaches its round cap with blocking findings open, the runner releases the last draft it read and lists those findings in `open-review-findings.md` and in the outcome, which the email and the issue comment carry; the run finishes and sends its email. The evidence round the runner records at release still runs at that cap, since a report step may have edited the evidence after the last one; how its receipt and findings go with the released draft is in [Review Ledger](WORKFLOW.md#review-ledger). A stated stop, an error, a timeout, a budget or a guard hold can stop or pause a run. Results stop experiments through the stopping rules the approver accepted (WORKFLOW.md Step 9).
 
 ## Compute Profile (hardware-agnostic)
 
@@ -267,19 +267,23 @@ The runner resolves `RESEARCHER_COMPUTE_PROFILE` (default in
 limitations are fixable now vs future work. The value is one of:
 
 - **a preset**, the name of a file in `config/compute-profiles/` (any case):
-  `local` is the local GPU, with no paid compute; `modal` and `lambda` are paid
-  cloud GPUs on the account each names, with a budget for the whole run and the
-  rules for spending it, which both take from `config/paid-compute.md`;
+  `local` prefers the local GPU and permits paid model services and cloud
+  compute within the experiment allowance. Cloud launches follow the account
+  restrictions and resource registration rules in the `modal` or `lambda` preset.
+  The `modal` and `lambda` presets select those cloud GPUs directly;
 - **`mats`**, the MATS Slurm cluster, not recommended for new work
   ([COMPUTE-MATS.md](COMPUTE-MATS.md)); it also sets `RESEARCHER_JOB_WAIT_CMD`;
 - **profile text** of more than one word, used as the profile itself. A single
   word that names no preset is taken for a misspelt one: the runner exits 2 and
   lists the presets.
 
-A paid preset needs `RESEARCHER_COMPUTE_BUDGET_USD`, the budget in whole US
-dollars, which the runner puts into its text; without it, or with a budget for
-a profile that takes none, the runner exits 2. `scripts/config.sh
---compute-profile VALUE` prints the profile a value resolves to (not `mats`).
+`RESEARCHER_COMPUTE_BUDGET_USD` is the total allowance for paid experiment
+APIs, models and compute, in whole US dollars. New autonomous studies receive
+the deployment default of $100. Set it to `0` for a free run. Selecting
+`modal` or `lambda` requires a positive allowance. A custom profile can
+restrict services further. The standalone interactive helper
+`scripts/config.sh --compute-profile VALUE` uses only the allowance explicitly
+supplied to it.
 
 ```bash
 RESEARCHER_COMPUTE_PROFILE=lambda RESEARCHER_COMPUTE_BUDGET_USD=40 ./scripts/researcher-cron.sh
@@ -292,6 +296,46 @@ straight after launch and stopped, then closed with `cloud-watch close`, before
 the step ends; the experiment rules in `agents/experiment.md` carry the exact
 command. Nothing in the agents or steps assumes a specific device beyond what
 the profile states.
+
+### Experiment spending
+
+Autonomous steps share a dollar allowance in `run-config.json`. For the supported
+text-grading route, see [Run a paid text judge](PAID-JUDGE.md). Before buying model
+inference, another API service or cloud compute, save the operation as a JSON
+file in the run directory. For example, a bounded batch has this shape:
+
+```json
+{"id":"grade-dev-01","service":"model grading","max_usd":"2.50",
+ "argv":["python3","experiments/exp-001/grade.py","--config","experiments/exp-001/dev.json"]}
+```
+
+Run `python3 scripts/experiment_spend.py RUN run /absolute/path/to/request.json`
+from the plugin checkout. The command runs from `RUN`. It receives the reserved
+maximum in `RESEARCHER_EXPENSE_MAX_USD` and the path for its bill in
+`RESEARCHER_EXPENSE_RECEIPT`. Put credentials in the process environment.
+The command and request are saved with the research records.
+
+Set the maximum from a fixed provider charge, an enforceable service limit, or
+a conservative bound on all billable requests, tokens and job runtime. Cloud
+jobs need a finite shutdown bound independent of the calling session plus the
+account and registration rules above. Use a smaller bounded operation when an
+open-ended purchase has no enforceable ceiling. A shared account credential
+can also incur charges outside the runner. Those require provider-side controls.
+
+The runner reserves the full maximum before launching. Concurrent operations
+share the same balance. Reusing an ID refuses another dispatch, including after
+an interruption. A child that knows its bill writes a receipt such as
+`{"actual_usd":"0.03752"}`. Otherwise the maximum stays reserved until
+`python3 scripts/experiment_spend.py RUN settle ID ACTUAL_USD` records the
+provider-confirmed charge. An unexpected overcharge is recorded at its actual
+value and reported as an error. The `status` action shows the limit, settled
+charges, reservations and remaining funds. The journal is `experiment-spend.json`.
+
+When resuming a paid run from before the journal existed, reconcile the prior
+provider bills and any still-billable jobs first. Record that amount once with
+`python3 scripts/experiment_spend.py RUN opening PRIOR_USD`; until then the
+runner refuses new purchases. New runs start at zero spend. An authorized
+change of allowance preserves purchases and reservations.
 
 ## Resuming a run
 
@@ -321,6 +365,46 @@ accepted change and adds it to `changes`; it refuses any other one, naming the
 setting, and exits 2. A run that predates `run-config.json` keeps the
 backend in its `state.md` and takes its other settings from the launch that
 first resumes it, which then records them.
+
+An unchanged resume retains the compute profile text used in methods review. A
+run with no recorded experiment allowance keeps a zero allowance until an
+operator with authority to change run settings supplies one.
+
+### Amending a finished study
+
+Use a new amendment ID and name the inconclusive prerequisite. Save an
+operator request such as:
+
+```json
+{
+  "id": "revised-judge",
+  "experiment": "exp-001",
+  "direction": "Amend the judge while retaining the original success criterion.",
+  "lockbox": "Source a fresh confirmation set disjoint from both scored sets. Freeze the judge, prompt and rubric before opening it."
+}
+```
+
+```bash
+RESEARCHER_RUN_DIR=/path/to/finished-run \
+RESEARCHER_AMENDMENT_FILE=/path/to/amendment.json \
+scripts/researcher-cron.sh
+```
+
+Supply the saved run owner or the ordinary configuration-change permission
+when changing a saved setting, such as `RESEARCHER_COMPUTE_BUDGET_USD` for a
+paid profile. The runner keeps the original run identity and its publication
+target. It saves the original result, audit, reviews, report and delivery
+records under `superseded/amendment-<id>/` and resumes at Step 6. Previously
+completed work for other experiments stays in place. The old target's
+preparation and raw data remain available in the archive.
+
+After interruption, use the same request and run directory. Once the
+amendment is active, an ordinary pinned resume continues it. A finished
+amendment ID cannot be replayed. The revised target plan and
+`fresh-lockbox-plan.md` require affirmative prospective methods approval
+before the revised experiment can start. Keep `success-criteria.md` unchanged
+as the threshold baseline. Put revised procedures and answers to open findings
+in the plan, method specification or a separate protocol.
 
 ### A run stopped at a review cap by a former rule
 
@@ -411,8 +495,8 @@ never fails a step.
 - **Read-only outside run dir**: the agent can search `RESEARCHER_CODE_SEARCH_DIR` but never modifies other repos
 - **Provider permissions**: autonomous Claude and Codex runs are intentionally
   non-interactive; review the sandbox settings above before enabling cron
-- **Cost control**: the compute profile, the experiment cap, the retry cap and
-  the timeout; neither backend has a runner-level dollar cap
+- **Cost control**: the [experiment allowance](#compute-profile-hardware-agnostic),
+  compute profile, experiment and retry caps, and timeout govern the run.
 
 ## GitHub Integration
 
@@ -465,7 +549,7 @@ never fails a step.
 |------|---------|
 | 0 | The run finished with outcome `complete` or `complete-local`, or there was nothing to do (no queued idea, the GPU is busy, another run holds the lock) |
 | 1 | An error stopped the runner; the log says which (e.g. `state.md` could not be written, the picked issue could not be re-read before claiming it, `nvidia-smi` failed) |
-| 2 | A setting or request is invalid (e.g. `RESEARCHER_BACKEND`, a numeric setting that is not a whole number without leading zeros, or is 0 where it must be at least 1, a malformed `config/researcher.env` or a key missing from it, a paid compute profile without a budget, a resume that changes a saved setting without leave, a `RESEARCHER_RUN_DIR` that is not resumable, a `RESEARCHER_CLAUDE_LOGIN` that cannot be looked up, does not run the model the launch sets, or is set by the launch of a Codex run) |
+| 2 | A setting or request is invalid (e.g. `RESEARCHER_BACKEND`, a numeric setting that is not a whole number without leading zeros, or is 0 where it must be at least 1, a malformed `config/researcher.env` or a key missing from it, a cloud GPU preset without a positive budget, a resume that changes a saved setting without leave, a `RESEARCHER_RUN_DIR` that is not resumable, a `RESEARCHER_CLAUDE_LOGIN` that cannot be looked up, does not run the model the launch sets, or is set by the launch of a Codex run) |
 | 3 | Paused (provider limit or guard); resumable, nothing published |
 | 4 | Finished without a usable result; the outcome table above says which |
 | 5 | Finished with a usable result, but a deliverable failed: `run-outcome.json`, the email, the issue comment or the issue labels (the log names which; the others are still attempted). A paused or unusable run exits 3 or 4 even then; `undelivered:` in `state.md` names the failed deliverables (or `none`) whatever the exit code |

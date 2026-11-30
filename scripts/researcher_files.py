@@ -7,6 +7,9 @@ from tempfile import NamedTemporaryFile
 from typing import BinaryIO
 
 
+RUN_CONFIG_FILE = "run-config.json"
+
+
 def digest(data: bytes) -> str:
     return sha256(data).hexdigest()
 
@@ -29,6 +32,10 @@ def atomic_write(path: Path, text: str) -> None:
             tmp.replace(path)
         finally:
             tmp.unlink(missing_ok=True)
+
+
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def write_json(path: Path, value) -> None:

@@ -18,7 +18,7 @@ Given a research topic, the agent:
 5. **Decomposes into components**: Steinhardt decomposition with lambda ordering (highest-risk-per-hour components first)
 6. Writes each experiment's methods, then obtains three independent Codex critiques of rival explanations, controls and stopping criteria. Later rounds of every review re-check the earlier findings recorded in a ledger instead of starting over, only blocking findings ask for revision, and a later round blocks only on what changed since an earlier round reviewed it.
 7. Prepares a short decision showing what the study can distinguish, the remaining uncertainty and its cost.
-8. Records approval of that version. In interactive mode you decide. In automatic mode a separate reviewer approves, asks for a revision or stops the study; when it still asks for a revision after its last round, the reviewed version runs and its objections are reported. A review cap never stops a run.
+8. Records approval of that version. In interactive mode you decide. In automatic mode a separate reviewer approves, asks for a revision or stops the study. An original study may proceed after the last review round with its open objections reported. Reopening a completed study to change a failed prerequisite requires affirmative approval of the amended methods.
 9. **Runs experiments**: executes experiments in lambda order, stopping on failure if agreed
 10. **Audits the results** against primary records. The auditor checks for leakage, overclaiming and grader errors, and can repeat the load-bearing experiment when the hub authorizes it under the approved methods. A separate Codex reviewer challenges the evidence.
 11. **Compiles a LaTeX paper**: produces a full paper with real BibTeX citations, including negative results
@@ -33,7 +33,7 @@ Given a research topic, the agent:
 - **jq**: for JSON parsing in the cron wrapper (Ubuntu: `sudo apt install jq`)
 
 For autonomous mode only:
-- **Compute**: sized to a per-run compute profile (`RESEARCHER_COMPUTE_PROFILE`): the `local` preset is a local NVIDIA GPU with CUDA drivers; the `modal` and `lambda` presets use paid cloud GPUs, and need a Modal or Lambda login, the `cloud-watch` CLI and a budget (`RESEARCHER_COMPUTE_BUDGET_USD`). See [`docs/AUTONOMOUS.md`](docs/AUTONOMOUS.md#compute-profile-hardware-agnostic).
+- **Compute**: the autonomous runner uses the local GPU by default. Its experiment allowance covers model APIs, other model services and approved cloud compute. Cloud GPUs require the corresponding Modal or Lambda login and the `cloud-watch` CLI. See [compute profiles and spending](docs/AUTONOMOUS.md#compute-profile-hardware-agnostic).
 - **Configuration**: the deployment's defaults (storage, GitHub owner and task queue, email recipient, models, limits) are in `config/researcher.env`; set a variable in the environment to override one.
 - **The agent mailroom** (`~/pyg/agent-mailroom`): the results email goes from
   the agents' mail account through it (`agent-mail`), never from the recipient's

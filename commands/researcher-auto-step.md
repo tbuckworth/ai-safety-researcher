@@ -478,7 +478,7 @@ If `state.md` contains `is_followup: true`:
       Limits (from the runtime header): <paste its Experiment limits line>
       """)
       ```
-   c. Read results. Check that `preflight.md` exists and that no experiment claims PASS or FAIL alongside a `FAIL` pre-flight row; if one does, send it back once to fix the pipeline or re-label the verdict INCONCLUSIVE (the wrapper counts such a verdict as inconclusive regardless). If an INCONCLUSIVE verdict comes from an implementation problem (a tool, response field, parser, timeout, or a plan rule about how a tool behaves) rather than a quantity that cannot be measured, send it back once to fix and log the change under `Deviations` (WORKFLOW.md Step 9, Fix and log). Before resending, move its `results.md` and `preflight.md` to `superseded-attempt/` in the experiment directory.
+   c. Read results. Check that `preflight.md` exists and that no experiment claims PASS or FAIL alongside a `FAIL` pre-flight row; if one does, send it back once to fix the pipeline or re-label the verdict INCONCLUSIVE (the wrapper counts such a verdict as inconclusive regardless). Send an INCONCLUSIVE that comes from an implementation problem back once, as WORKFLOW.md Step 9 item 2c says.
 
 3. **On FAIL or INCONCLUSIVE** (fail_fast_agreement is true):
    - Stop further experiments. (An INCONCLUSIVE load-bearing experiment means later ones would rest on an unvalidated pipeline.)

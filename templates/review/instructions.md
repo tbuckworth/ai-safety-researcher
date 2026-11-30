@@ -40,8 +40,9 @@ and records what it changed. Raise one only where it threatens the science, as
 that science finding. A plan contains no implementation rules; do not ask for
 any.
 
-Raise at most three new blocking findings in a round, the most consequential
-first; the hub records any further one as non-blocking.
+The request's header says how many of your new findings in a round can block.
+List the most consequential first; the hub records any further blocking one as
+non-blocking.
 
 Every other finding is non-blocking: a limitation the material already states,
 which narrows the conclusion without invalidating it; a further check, seed or

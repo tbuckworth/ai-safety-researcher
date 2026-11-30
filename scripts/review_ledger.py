@@ -45,7 +45,7 @@ FIRST_CYCLE_REASON = "first review of this stage"
 # a new finding also names its "sources".
 RECEIPT_FINDING_KEYS = frozenset({"id", "status", "blocking", "title", "text"})
 NEW_FINDING_KEYS = frozenset({"blocking", "title", "text", "reopens", "sources", "comparisons"})
-# A round blocks on at most this many new findings from each reviewer.
+# A round blocks on at most this many new findings from each reviewer; methods_review.py tells reviewers the number.
 MAX_NEW_BLOCKING = 3
 # Why a finding a reviewer marked blocking was recorded as non-blocking.
 CERTIFIED = ("its sources were all reviewed unchanged in an earlier round of this stage, and it reopens no "

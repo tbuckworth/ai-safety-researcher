@@ -202,7 +202,7 @@ For an explicit approval of that revision, run `python3 "${CLAUDE_PLUGIN_ROOT}/s
       Write results to: output/<run-id>/experiments/exp-NNN/results.md
       """)
       ```
-   c. Read results and `preflight.md`. A verdict of INCONCLUSIVE (or a PASS/FAIL next to a failed pre-flight check) means the pipeline could not answer the question; present it to the user that way, never as a negative result. When it comes from an implementation problem rather than a quantity that cannot be measured, send it back once to fix and log the change (WORKFLOW.md Step 9, Fix and log) before presenting it.
+   c. Read results and `preflight.md`. A verdict of INCONCLUSIVE (or a PASS/FAIL next to a failed pre-flight check) means the pipeline could not answer the question; present it to the user that way, never as a negative result. Send an INCONCLUSIVE that comes from an implementation problem back once, as WORKFLOW.md Step 9 item 2c says, before presenting it.
 
 2. **On FAIL or INCONCLUSIVE** (if fail_fast_agreement is true):
    - Stop further experiments.

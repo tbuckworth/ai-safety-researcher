@@ -719,6 +719,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual([e["blocking"] for e in events], [True, True, True, False, False])
         self.assertTrue(all(e["stated_blocking"] for e in events[3:]))
         self.assertIn("at most that many new findings", events[3]["demoted"])
+        self.assertIn("At most 3 of your new findings in this round can block", self.records()[0]["prompt"])
         receipt = json.loads(next((self.run / "reviews" / "plan").glob("[0-9a-f]*.json")).read_text())
         self.assertEqual({r["decision"] for r in receipt["reviews"]}, {"revise"})
 

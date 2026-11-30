@@ -55,7 +55,8 @@ from methods_amendment import REPORT_FILES, REQUEST, current_amendment, history_
 from researcher_files import atomic_write, digest, file_digest, write_json
 from researcher_lib import (MEASUREMENT_REPAIR_DIR, RUN_CONFIG_FILE, VALID_VERDICTS, log, parse_verdict,
                             read_frontmatter, replace_state_fields, scan_experiments)
-from review_ledger import DISPOSITIONS, RECEIPT_FINDING_KEYS, STAGES, Ledger, REVIEWS, comparison_scope
+from review_ledger import (DISPOSITIONS, MAX_NEW_BLOCKING, RECEIPT_FINDING_KEYS, STAGES, Ledger, REVIEWS,
+                           comparison_scope)
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "templates" / "review"
@@ -391,7 +392,8 @@ def commission(stage: str, actor: str, run: Path, p: Packet, config: ReviewSetti
     if unanswered:
         log(f"WARNING: no hub response recorded for open blocking findings: {', '.join(unanswered)}")
     in_cycle = 1 if new_cycle else ledger.rounds_in_cycle() + 1
-    header = f"Review stage: {stage}. Ledger round {len(ledger.rounds) + 1}."
+    header = (f"Review stage: {stage}. Ledger round {len(ledger.rounds) + 1}. At most {MAX_NEW_BLOCKING} of "
+              "your new findings in this round can block, the first ones you list.")
     if stage in CAPPED_STAGES:
         header += f" Round {in_cycle} of at most {config.max_rounds} in this review cycle."
         if stage in LAST_ROUND and in_cycle >= config.max_rounds:

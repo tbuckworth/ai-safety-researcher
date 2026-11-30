@@ -18,7 +18,7 @@ Given a research topic, the agent:
 5. **Decomposes into components**: Steinhardt decomposition with lambda ordering (highest-risk-per-hour components first)
 6. Writes each experiment's methods, then obtains three independent Codex critiques of rival explanations, controls and stopping criteria. Later rounds of every review re-check the earlier findings recorded in a ledger instead of starting over, only blocking findings ask for revision, and a later round blocks only on what changed since an earlier round reviewed it.
 7. Prepares a short decision showing what the study can distinguish, the remaining uncertainty and its cost.
-8. Records approval of that version. In interactive mode you decide. In automatic mode a separate reviewer approves, asks for a revision or stops the study. An original study may proceed after the last review round with its open objections reported. Reopening a completed study to change a failed prerequisite requires affirmative approval of the amended methods.
+8. Records approval of that version. In interactive mode you decide. In automatic mode a separate reviewer approves, asks for a revision or stops the study. The [approval rule](docs/WORKFLOW.md#step-8-record-approval) applies to original and amended designs.
 9. **Runs experiments**: executes experiments in lambda order, stopping on failure if agreed
 10. **Audits the results** against primary records. The auditor checks for leakage, overclaiming and grader errors, and can repeat the load-bearing experiment when the hub authorizes it under the approved methods. A separate Codex reviewer challenges the evidence.
 11. **Compiles a LaTeX paper**: produces a full paper with real BibTeX citations, including negative results
@@ -42,30 +42,28 @@ For autonomous mode only:
 
 ## Installation
 
-1. Clone the repo:
-   ```bash
-   git clone https://github.com/tbuckworth/ai-safety-researcher.git researcher
-   cd researcher
-   ```
+On a machine with Titus's shared Claude and Codex marketplaces configured, run:
 
-2. For Claude Code, register the repository as a local plugin:
-   ```json
-   {
-     "plugins": [
-       "/path/to/researcher"
-     ]
-   }
-   ```
+```bash
+researcher-update
+```
 
-3. For Codex, expose this directory from a configured local marketplace and
-   install `researcher@<marketplace>`. In Titus's shared setup this is:
-   ```bash
-   bash ~/pyg/claude-remote-setup/setup-codex.sh
-   ```
+For the first install, run `scripts/update_plugins.py` from a current clone of
+this repository. It installs the command in `~/.local/bin`. Each invocation
+fetches the published Researcher revision, updates its registered Claude scopes
+and its Codex plugin, and checks the installed files against the release.
+Both clients get the same workflow. Open a new session to load new prompts.
 
-The repository contains separate `.claude-plugin/plugin.json` and
-`.codex-plugin/plugin.json` manifests, while commands, agents, templates, and
-workflow documentation remain shared.
+Claude's marketplace entry supplies the Git URL. Codex's local catalogue
+uses a symlink to a clean snapshot of that revision under the user's data
+directory. The updater also fast-forwards the clean `main` checkout used by
+scheduled runs on the configured desktop when it is idle. It leaves other
+working copies alone. The [configuration reference](docs/AUTONOMOUS.md#configuration)
+lists the settings for the marketplaces and the scheduled checkout.
+
+For other installations, publish this repository through your client's plugin
+marketplace. The client manifests are `.claude-plugin/plugin.json` and
+`.codex-plugin/plugin.json`; commands, agents, skills and templates are shared.
 
 ## Usage
 

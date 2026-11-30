@@ -103,6 +103,7 @@ and `scripts/kb-init.sh` exit 1, as on their other errors.
 | `RESEARCHER_CODE_SEARCH_DIR` | Local code a step may search, read-only |
 | `RESEARCHER_RUNNER_DIR` | The checkout of this repository that runs autonomous runs; `/researcher-continue` launches its `scripts/researcher-cron.sh` |
 | `RESEARCHER_CLAUDE_BIN` / `RESEARCHER_CODEX_BIN` | The agent CLIs |
+| `RESEARCHER_CLAUDE_MARKETPLACE` / `RESEARCHER_CODEX_MARKETPLACE` | Names of the registered Claude and Codex marketplaces used by [researcher-update](../README.md#installation) |
 | `RESEARCHER_BACKEND`, the models and the Codex execution controls | See [Agent Backend and Models](#agent-backend-and-models) |
 | `RESEARCHER_COMPUTE_PROFILE` / `RESEARCHER_COMPUTE_BUDGET_USD` | See [Compute Profile](#compute-profile-hardware-agnostic) |
 | `RESEARCHER_MAX_EXPERIMENTS` | Most experiments in a run |
@@ -235,8 +236,9 @@ and Codex has no equivalent.
 | `RESEARCHER_STEP_ATTEMPTS` | Attempts at a step that ends without advancing (default 3), after which the run is marked `failed` |
 | `RESEARCHER_RETRY_DELAY_SECONDS` | Delay between provider retries |
 | `RESEARCHER_JOB_WAIT_CMD` | A run setting (see [Resuming a run](#resuming-a-run)): a command printing outstanding external job ids for the run (`{run_id}` substituted). It exits 0 with its answer (no output: no jobs); a non-zero exit is an error, logged with its stderr, and the answer is unknown. While it prints anything or cannot answer, a non-advancing step waits instead of spending an attempt. Set automatically by the `mats` profile |
-| `RESEARCHER_RUN_DIR` | Resume exactly this run directory. A finished run requires an explicit [methods amendment](#amending-a-finished-study). |
+| `RESEARCHER_RUN_DIR` | Resume exactly this run directory. To reopen a finished run, supply a [methods amendment](#amending-a-finished-study) or request [recovery from a former approval cap](#a-run-stopped-at-a-review-cap-by-a-former-rule). |
 | `RESEARCHER_AMENDMENT_FILE` | Operator request to restart design in a pinned, finished autonomous run with outcome `no-results`. |
+| `RESEARCHER_REOPEN_CAPPED=true` | Reopen a pinned, finished study on the same reviewed plan when the [former cap rule](#a-run-stopped-at-a-review-cap-by-a-former-rule) stopped it before execution. |
 | `RESEARCHER_NO_RESUME=true` | Start fresh (with `RESEARCHER_ISSUE` or the queue) without resuming any unfinished run |
 | `RESEARCHER_OWNER` | Mark the runs this caller creates (`owner:` in `state.md`, kept through every step). A run with an owner is resumed only by a caller with the same `RESEARCHER_OWNER` or through `RESEARCHER_RUN_DIR`, never by a plain cron run. agent-board's spare launcher sets `agent-spare` |
 | `RESEARCHER_ALLOW_CONFIG_CHANGE=true` | Let a resume set a run setting to a value other than the one the run saved (the run's owner may without it); see [Resuming a run](#resuming-a-run) |
@@ -256,7 +258,7 @@ The hub clarifies scope from the topic or issue, conducts the search, checks nov
 
 Each critique and approval is saved under `reviews/` in the run directory. The plan receipt preserves the text of the reviewed methods. Approval records when it was given and which experiments already had results. Model review receipts record the decision, elapsed time and token usage when the CLI provides it. With one audit round and no revisions, the three initial reviewer calls run in parallel. The automatic approver and final reader are sequential gates. The evidence reviewer can run alongside the empirical auditor. A cache hit reuses the receipt for the same revision. Each review stage also keeps a ledger of its findings, which every later round of that stage sees, and a later round blocks only on material changed since an earlier one reviewed it ([Review Ledger](WORKFLOW.md#review-ledger)).
 
-A review cap ends a loop. The automatic approver may ask for a revision in each of its `RESEARCHER_MAX_REVIEW_ROUNDS` rounds; each request is answered and the plan reviewed again in a new cycle. When it still asks for revision in its last round, ordinary whole-plan experiments run on the reviewed revision with the open blocking findings reported as limitations. With a [dependency map](WORKFLOW.md#scoped-comparison-dispatch), only independently eligible comparisons with an existing affirmative approval can proceed. A [prospective amendment](#amending-a-finished-study) needs affirmative approval and goes to the retained-evidence audit at the approval cap if that approval is absent. When the final reader reaches its round cap with blocking findings open, the runner releases the last draft it read and lists those findings in `open-review-findings.md` and in the outcome, which the email and the issue comment carry; the run finishes and sends its email. The evidence round the runner records at release still runs at that cap, since a report step may have edited the evidence after the last one; how its receipt and findings go with the released draft is in [Review Ledger](WORKFLOW.md#review-ledger). A stated stop, an error, a timeout, a budget or a guard hold can stop or pause a run. Results stop experiments through the stopping rules the approver accepted (WORKFLOW.md Step 9).
+A review cap ends a loop. The automatic approver may ask for a revision in each of its `RESEARCHER_MAX_REVIEW_ROUNDS` rounds; each request is answered and the plan reviewed again in a new cycle. [Step 8](WORKFLOW.md#step-8-record-approval) specifies how original and amended studies proceed on the final reviewed revision. When the final reader reaches its round cap with blocking findings open, the runner releases the last draft it read and lists those findings in `open-review-findings.md` and in the outcome, which the email and the issue comment carry; the run finishes and sends its email. The evidence round the runner records at release still runs at that cap, since a report step may have edited the evidence after the last one; how its receipt and findings go with the released draft is in [Review Ledger](WORKFLOW.md#review-ledger). At the final approval round the runner takes a verified request for revision directly to Step 9, carrying its open findings forward. A stated stop, an error, a timeout, a budget or a guard hold can stop or pause a run. Results stop experiments through the stopping rules the approver accepted (WORKFLOW.md Step 9).
 
 ## Compute Profile (hardware-agnostic)
 
@@ -401,41 +403,49 @@ preparation and raw data remain available in the archive.
 After interruption, use the same request and run directory. Once the
 amendment is active, an ordinary pinned resume continues it. A finished
 amendment ID cannot be replayed. The revised target plan and
-`fresh-lockbox-plan.md` require affirmative prospective methods approval
-before the revised experiment can start. Keep `success-criteria.md` unchanged
+`fresh-lockbox-plan.md` must pass the [prospective methods gate](WORKFLOW.md#step-8-record-approval)
+before the revised experiment starts. Keep `success-criteria.md` unchanged
 as the threshold baseline. Put revised procedures and answers to open findings
 in the plan, method specification or a separate protocol.
 
 ### A run stopped at a review cap by a former rule
 
-Before 27 Nov 2026 the automatic approver allowed one design revision, and a
-second request for revision ended the proposal (`methods-stop.md`, status
-`methods_declined`, no experiments); and Step 11 held a draft at the final
-reader's round cap (`review_hold`, the run paused). A resume applies the current
-rule to such a run:
+A run that a former automatic approval rule stopped before any experiment
+started can resume at Step 8 on its last independently reviewed design.
 
-- **A stop from the one-revision limit.** When `methods-stop.md` exists, no
-  experiment has started, and the approver's last round asked for revision
-  rather than stopping, on the plan revision the critics reviewed last, the
-  runner calls `methods_review.py reopen-declined`. It moves `methods-stop.md`
-  and the deliverables written after it (`SUPERSEDED` in that script) into
-  `superseded/<time>/` with a README saying why, restores any reviewed plan
-  file edited since the approver's last round from that round's plan receipt,
-  and arms a new presentation cycle for the new draft and, below the cap, the
-  plan cycle the approver's request starts. The runner sets `status:
-  methods_reopened` (with `methods_reopened` naming the reason and the folder)
-  and resumes at Step 8, which takes the approver's last decision under the
-  current rule: it answers the findings and revises the plan, or, when the
-  approver has had its rounds, runs the experiments on the reviewed revision.
-  The later steps then run as usual. A stated stop (the approver's, or the
-  hub's after a later plan review), or a run with any experiment started,
-  keeps its `methods-stop.md`. If the check itself fails, the runner exits 1
-  and leaves the run as it was.
+- **An unfinished study.** An ordinary resume checks whether the old one-revision
+  limit caused its `methods-stop.md`. The last automatic decision must be
+  `revise` on the critics' last reviewed revision. Below the cap the runner
+  opens the next design cycle. At the cap it proceeds on the reviewed design
+  and carries the open findings into the report.
+- **A study already marked complete.** The owner can explicitly reopen the same
+  study from a checkout containing the fix. Supply the saved owner for an owned
+  run. Keep the original expense journal, allowance, login and spending guard,
+  including the remaining shared ceiling when the controller is metered.
+
+  ```sh
+  RESEARCHER_OWNER=study-owner RESEARCHER_RUN_DIR=/path/to/original-run \
+    RESEARCHER_REOPEN_CAPPED=true /path/to/updated/researcher/scripts/researcher-cron.sh
+  ```
+
+  For an amended study, use its existing amendment and experiment plans. The runner checks the old
+  no-results outcome, approval cap, final reader's record of the stop, subsequent
+  decisions, outstanding jobs and guard before it reopens the study. A changed or
+  independent stop, later human decision, evidence veto or started experiment
+  keeps the run closed. A normal pin keeps completed runs closed as well.
+
 - **A draft held at the final reader's cap.** When the run paused after Step 10
   (`audit_complete`) and the current draft is the one the reader's last round
   read with blocking findings open (review receipts recorded since aside), the
   runner marks Step 11 done and releases that draft with the findings listed,
   without running a step again.
+
+The runner keeps the previous state, report, delivery receipts and publication
+target under `superseded/approval-<revision>/`. It restores reviewed plan
+files from the plan receipt and records `status: methods_reopened` with Step 7
+complete. Step 8 reuses the saved approval receipt, and the next report goes
+back to the original published branch. The same command can retry an interrupted
+recovery. The former report's private mail files stay local.
 
 The runner logs which applies. On a Claude login the resume runs on the login
 the run saved, like any resume.

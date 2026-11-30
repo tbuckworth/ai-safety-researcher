@@ -157,32 +157,22 @@ set_review_hold() {
 }
 
 reopen_declined_methods() {
-    # On a resume: a methods-stop.md that only the automatic approver's former
-    # one-revision limit wrote (methods_review.py reopen-declined decides, and
-    # moves it and the deliverables written after it into superseded/<time>/)
-    # no longer stands: the run re-enters Step 8, which takes the approver's last
-    # decision under the current rule (docs/AUTONOMOUS.md, Resuming a run).
-    # Returns 0 when it reopened the run, 1 when the stop stands or there is
-    # none, and 2, after logging why, when the check failed: the run is then
-    # left as it was, since resuming it under the former stop is what this
-    # check is for.
+    # The verifier archives a superseded stop and atomically restores the
+    # runner's Step 8 checkpoint. An ineligible run returns 1; a verification
+    # or filesystem error returns 2 and interrupts the launch.
     local out
-    [ -f "${RUN_DIR}/methods-stop.md" ] || return 1
+    if [ ! -f "${RUN_DIR}/methods-stop.md" ]; then
+        is_true "$REOPEN_CAPPED" && [ "$(get_status)" = complete ] || return 1
+    fi
     if ! out=$(review_run reopen-declined); then
-        log "ERROR: could not check whether methods-stop.md came only from the approver's former revision limit (the error is above). The run is left as it was; resume it once the check works."
+        log "ERROR: could not recover the methods decision (the error is above)."
         return 2
     fi
     if [ "$(jq -r '.reopened' <<< "$out")" != true ]; then
-        log "methods-stop.md stands: $(jq -r '.why' <<< "$out")."
+        log "Prior methods decision stands: $(jq -r '.why' <<< "$out")."
         return 1
     fi
     log "Re-entering Step 8 under the current rule: $(jq -r '.reason' <<< "$out"). The superseded files are in $(jq -r '.moved_to' <<< "$out")."
-    set_state_field methods_reopened "$(yaml_quote "$(jq -r '"\(.reason); superseded files in \(.moved_to)"' <<< "$out")")"
-    set_state_field current_step 7
-    set_status methods_reopened
-    set_state_field review_hold '""'
-    set_state_field audit_round 0
-    set_state_field audit_exit_reason '""'
 }
 
 release_held_report() {
@@ -276,6 +266,26 @@ run_step() {
             else
                 log "WARN: could not check the weekly harness lesson register."
                 set_state_field kb_weekly_step1 '"failed (could not read the weekly harness lesson register)"'
+            fi
+        fi
+
+        if [ "$step" = 8 ]; then
+            local approval_output approval_rc=0
+            approval_output=$(review_run finish-auto-review) || approval_rc=$?
+            if [ "$approval_rc" -eq 5 ]; then
+                # Write the checkpoint last. An interrupted write reuses the
+                # independent decision on retry without commissioning a round.
+                set_state_field approved_revision "${approval_output##*$'\n'}"
+                set_state_field methods_admitted_at_cap true
+                set_state_field criteria_approved true
+                set_state_field fail_fast_agreement true
+                set_status methods_admitted_at_cap
+                set_state_field current_step 8
+                log "The final automatic methods review requested revision. Proceeding to Step 9 with the reviewed design and its open findings."
+                return 0
+            elif [ "$approval_rc" -ne 0 ]; then
+                set_review_hold "Could not verify the final methods review. See the review error in the run log."
+                return 2
             fi
         fi
 

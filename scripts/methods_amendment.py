@@ -1,5 +1,7 @@
 """Prepare an explicit prospective amendment of a finished autonomous run."""
 
+from __future__ import annotations
+
 import argparse
 import fcntl
 import json
@@ -9,21 +11,23 @@ import sys
 from pathlib import Path
 
 from researcher_files import atomic_write, write_json
-from researcher_lib import read_frontmatter, scan_experiments
+from researcher_lib import read_frontmatter, replace_state_fields, scan_experiments
 
 REQUEST = "methods-amendment.json"
 PENDING = ".methods-amendment-pending"
+REPORT_FILES = (
+    "methods-stop.md", "briefing.md", "paper", "next-steps.md", "review-figures.json",
+    "open-review-findings.md", "run-outcome.json", "email-draft.html", "email-subject.txt",
+    "email-images.txt", "email-choices.json", ".email-sent", ".email-held", ".email-prompt.txt",
+)
 MOVES = (
-    "audit", "reviews", "challenge", "methods-decision.md", "methods-stop.md", "fresh-lockbox-plan.md",
-    "rethink-rationale.md", "briefing.md", "paper", "next-steps.md",
-    "review-figures.json", "open-review-findings.md", "run-outcome.json",
-    "email-draft.html", "email-subject.txt", "email-images.txt", "email-choices.json",
-    ".email-sent", ".email-held", ".email-prompt.txt", REQUEST,
+    "audit", "reviews", "challenge", "methods-decision.md", "fresh-lockbox-plan.md",
+    "rethink-rationale.md", *REPORT_FILES, REQUEST,
 )
 RESET = {
     "current_step", "status", "amendment_id", "audit_round", "audit_exit_reason",
     "criteria_approved", "approved_revision", "methods_revision_count",
-    "methods_admitted_at_cap", "methods_gate_replanned", "methods_reopened",
+    "methods_admitted_at_cap", "methods_gate_replanned", "methods_reopened", "methods_reopened_revision",
     "release_status", "review_hold", "last_pause_reason", "step_incomplete",
     "timed_out", "final_outcome", "publish_state", "undelivered",
 }
@@ -143,12 +147,7 @@ def apply(run: Path, request: dict, activate: bool) -> None:
     if not activate:
         return
 
-    lines = state.read_text().splitlines(keepends=True)
-    end = next(index for index, line in enumerate(lines[1:], 1) if line.strip() == "---")
-    remaining = [line.rstrip("\n") for line in lines[1:end] if line.split(":", 1)[0] not in RESET]
-    amended = ["---", *[line for line in remaining if line], "current_step: 5", "status: methods_amended",
-               f"amendment_id: {request['id']}", "---"]
-    atomic_write(state, "\n".join(amended) + "\n" + "".join(lines[end + 1:]))
+    replace_state_fields(state, {"current_step": "5", "status": "methods_amended", "amendment_id": request["id"]}, RESET)
     pending.unlink()
     print(f"Resuming at design under {request['id']}; original records are in {history.relative_to(run)}.")
 

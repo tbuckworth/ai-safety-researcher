@@ -25,6 +25,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 
+# Keep this checkout consistent while steps load prompts and helpers from it.
+# The desktop updater takes the exclusive lock before fast-forwarding main.
+if [[ "$OSTYPE" == linux* ]]; then
+    exec {CHECKOUT_LOCK}<"$REPO_DIR"
+    if ! flock --nonblock --shared "$CHECKOUT_LOCK"; then
+        echo "Researcher checkout is being updated; retry this launch." >&2
+        exit 3
+    fi
+fi
+
 # shellcheck source=config.sh
 source "${SCRIPT_DIR}/config.sh"
 add_local_bin_to_path
@@ -141,6 +151,7 @@ GH_STDERR_FILE="${LOG_DIR}/.gh-stderr.$$"
 # with an owner is only ever resumed by that owner or through RESEARCHER_RUN_DIR.
 PIN_RUN_DIR="${RESEARCHER_RUN_DIR:-}"
 AMENDMENT_FILE="${RESEARCHER_AMENDMENT_FILE:-}"
+REOPEN_CAPPED="${RESEARCHER_REOPEN_CAPPED:-false}"
 NO_RESUME="${RESEARCHER_NO_RESUME:-false}"
 RUN_OWNER="${RESEARCHER_OWNER:-}"
 case "$RUN_OWNER" in
@@ -189,9 +200,13 @@ RUN_SETTINGS_LIST=$(python3 "$LIB" run-settings)
 mapfile -t RUN_SETTINGS <<< "$RUN_SETTINGS_LIST"
 ALLOW_CONFIG_CHANGE="${RESEARCHER_ALLOW_CONFIG_CHANGE:-false}"
 ALLOW_BACKEND_SWITCH="${RESEARCHER_ALLOW_BACKEND_SWITCH:-false}"
-if [ -n "$AMENDMENT_FILE" ] && { [ -z "$PIN_RUN_DIR" ] || [ -n "$TOPIC" ] \
+if is_true "$REOPEN_CAPPED" && [ -n "$AMENDMENT_FILE" ]; then
+    log "ERROR: reopen the saved capped design without RESEARCHER_AMENDMENT_FILE."
+    exit 2
+fi
+if { [ -n "$AMENDMENT_FILE" ] || is_true "$REOPEN_CAPPED"; } && { [ -z "$PIN_RUN_DIR" ] || [ -n "$TOPIC" ] \
         || [ -n "${RESEARCHER_ISSUE:-}" ] || is_true "$NO_RESUME"; }; then
-    log "ERROR: RESEARCHER_AMENDMENT_FILE requires an exact RESEARCHER_RUN_DIR and no new topic or issue." >&2
+    log "ERROR: an amendment or cap recovery requires an exact RESEARCHER_RUN_DIR and no new topic or issue." >&2
     exit 2
 fi
 # The accepted changes, a JSON list, which write_run_config records.
@@ -439,21 +454,24 @@ else
     pick_issue
     create_run_dir
 fi
-if [ -n "$AMENDMENT_FILE" ] || [ -f "${RUN_DIR}/methods-amendment.json" ]; then
+if [ -n "$AMENDMENT_FILE" ] || [ -f "${RUN_DIR}/methods-amendment.json" ] || is_true "$REOPEN_CAPPED"; then
     exec {AMENDMENT_LOCK}>>"${RUN_DIR}/.amendment-run.lock"
     if ! flock -n "$AMENDMENT_LOCK"; then
         log "ERROR: another launch is handling this methods amendment." >&2
         exit 2
     fi
 fi
-if [ -n "$AMENDMENT_FILE" ]; then
-    if [ "$(get_status)" = complete ]; then
-        AMEND_HOLD=$(guard_hold)
-        if [ -n "$AMEND_HOLD" ] || ! AMEND_JOBS=$(outstanding_jobs) || [ -n "${AMEND_JOBS// /}" ]; then
-            log "ERROR: amendment deferred by the run guard or outstanding jobs." >&2
-            exit 2
-        fi
+if { [ -n "$AMENDMENT_FILE" ] || is_true "$REOPEN_CAPPED"; } && [ "$(get_status)" = complete ]; then
+    AMEND_HOLD=$(guard_hold)
+    if [ -n "$AMEND_HOLD" ] || ! AMEND_JOBS=$(outstanding_jobs) || [ -n "${AMEND_JOBS// /}" ]; then
+        log "ERROR: recovery deferred by the run guard or outstanding jobs." >&2
+        exit 2
     fi
+    if is_true "$REOPEN_CAPPED"; then
+        reopen_declined_methods || exit 2
+    fi
+fi
+if [ -n "$AMENDMENT_FILE" ]; then
     python3 "${SCRIPT_DIR}/methods_amendment.py" "$RUN_DIR" "$AMENDMENT_FILE" || exit 2
 fi
 write_run_config

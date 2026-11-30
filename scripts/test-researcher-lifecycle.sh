@@ -324,7 +324,7 @@ fi
 if [ "$step" = 9 ] && [ "${MOCK_SCOPED_DISPATCH:-false}" = true ]; then
     python3 "$MOCK_REVIEW_HELPER" verify-experiment "$run_dir" exp-001 --start
     if python3 "$MOCK_REVIEW_HELPER" verify-experiment "$run_dir" exp-002 --start; then
-        echo "The disputed comparison was incorrectly cleared." >&2
+        echo "The downstream comparison was cleared before its prerequisite passed." >&2
         exit 65
     fi
 fi
@@ -337,6 +337,11 @@ case "$step" in
             "${MOCK_VERDICT:-PASS}" > "${exp}/results.md"
         printf '| Check | Status | Evidence |\n|---|---|---|\n| method-fidelity | PASS | test |\n| training-sanity | %s | samples.json |\n' \
             "${MOCK_PREFLIGHT:-PASS}" > "${exp}/preflight.md"
+        if [ "${MOCK_SCOPED_DISPATCH:-false}" = true ]; then
+            python3 "$MOCK_REVIEW_HELPER" verify-experiment "$run_dir" exp-002 --start
+            printf '## Verdict: PASS\n' > "${run_dir}/experiments/exp-002/results.md"
+            cp "${exp}/preflight.md" "${run_dir}/experiments/exp-002/preflight.md"
+        fi
         if [ "${MOCK_BIG_FILE:-false}" = "true" ]; then
             head -c 2097152 /dev/zero > "${exp}/big.dat"
         fi
@@ -583,13 +588,18 @@ jq 'del(.spend_ledger) | .settings.RESEARCHER_COMPUTE_BUDGET_USD = null' "${RUN}
 mv "${CASE_DIR}/historical-config.json" "${RUN}/run-config.json"
 rm "${RUN}/experiment-spend.json"
 : > "${CASE_DIR}/steps.log"
-run_researcher "RESEARCHER_RUN_DIR=$RUN" "RESEARCHER_AMENDMENT_FILE=${CASE_DIR}/amendment.json" RESEARCHER_OWNER=mock-owner RESEARCHER_COMPUTE_BUDGET_USD=100
+# The automatic approver requests revisions in all three rounds of the amended study.
+: > "${CASE_DIR}/approver-calls"
+run_researcher "RESEARCHER_RUN_DIR=$RUN" "RESEARCHER_AMENDMENT_FILE=${CASE_DIR}/amendment.json" RESEARCHER_OWNER=mock-owner RESEARCHER_COMPUTE_BUDGET_USD=100 \
+    MOCK_APPROVER_DECISIONS="revise revise revise" MOCK_DECLINE_CAPPED_AMENDMENT=true
 assert_eq "$RC" 0 "prospective amendment completed and published"
 balance=$(python3 "${SCRIPT_DIR}/experiment_spend.py" "$RUN" status)
 assert_eq "$(jq -r '.remaining_usd' <<< "$balance")" 100 "owner-funded amended run starts with its full experimental allowance"
 assert_eq "$(jq -r '.settings.RESEARCHER_COMPUTE_BUDGET_USD' "${RUN}/superseded/amendment-fresh-judge/run-config.json")" null "archive retains original unfunded settings"
 assert_grep '100 US dollars' "${RUN}/state.md"
-assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "6 7 8 9 10 11" "only the amended workflow ran"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "6 7 8 6 7 8 6 7 9 10 11" "three amendment reviews led to execution"
+assert_grep 'approval-3' "${RUN}/open-review-findings.md"
+[ ! -e "${RUN}/methods-stop.md" ] || fail "the approval cap stopped the amendment"; ok
 assert_eq "$(cat "${RUN}/.repo_url")" "$published" "published branch retained"
 git -C "$RUN" merge-base --is-ancestor "$original_head" HEAD || fail "publication dropped the original branch history"
 ok
@@ -608,10 +618,10 @@ ok
 run_researcher "RESEARCHER_RUN_DIR=$RUN" "RESEARCHER_AMENDMENT_FILE=${CASE_DIR}/amendment.json" RESEARCHER_OWNER=mock-owner
 assert_eq "$RC" 2 "a completed amendment cannot be replayed"
 assert_grep 'amendment has already finished' "${CASE_DIR}/stdout.log"
-assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "6 7 8 9 10 11" "replay performed no work"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "6 7 8 6 7 8 6 7 9 10 11" "replay performed no work"
 
 new_case scoped-dispatch
-write_run 2026-01-28-scoped 8 methods_partial_at_cap
+write_run 2026-01-28-scoped 8 methods_approved
 RUN="${OUT}/2026-01-28-scoped"
 mkdir -p "${RUN}/experiments/exp-002"
 printf 'Original downstream comparison.\n' > "${RUN}/experiments/exp-002/plan.md"
@@ -622,14 +632,15 @@ python3 "$MOCK_REVIEW_HELPER" approve-auto "$RUN"
 printf 'Revised downstream comparison.\n' > "${RUN}/experiments/exp-002/plan.md"
 python3 "$MOCK_REVIEW_HELPER" plan "$RUN"
 sed -i -e 's/^current_step: 8$/current_step: 7/' -e 's/^status:.*/status: experiments_planned/' "${RUN}/state.md"
-run_researcher MOCK_APPROVER_DECISIONS=revise MOCK_COMPARISONS=exp-002 MOCK_SCOPED_DISPATCH=true \
+run_researcher RESEARCHER_MAX_REVIEW_ROUNDS=3 MOCK_APPROVER_DECISIONS=revise MOCK_COMPARISONS=exp-002 MOCK_SCOPED_DISPATCH=true \
     RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Ignored topic"
-assert_eq "$RC" 0 "the runner dispatched already-approved independent work"
-assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "8 9 10 11" "the scoped approval and dispatch ran"
-assert_grep 'status: methods_partial_at_cap' "${CASE_DIR}/stdout.log"
+assert_eq "$RC" 0 "the runner dispatched the last reviewed scoped design"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "9 10 11" "the scoped approval and dispatch ran"
+assert_grep 'final automatic methods review requested revision' "${CASE_DIR}/stdout.log"
 assert_grep 'PASS' "${RUN}/experiments/exp-001/results.md"
 assert_eq "$(jq -r '.comparison' "${RUN}/experiments/exp-001/started")" exp-001 "the dispatch recorded its exact comparison"
-[ ! -e "${RUN}/experiments/exp-002/started" ] || fail "the disputed comparison was launched"; ok
+assert_eq "$(jq -r '.comparison' "${RUN}/experiments/exp-002/started")" exp-002 "the downstream experiment started after its prerequisite passed"
+assert_grep 'approval-1' "${RUN}/open-review-findings.md"
 
 # A stale approval returns to design once and then holds, before any real
 # experiment step, even if the planning hub repeatedly claims it is ready.
@@ -953,6 +964,56 @@ assert_eq "$(grep -cv "^${TEST_ROOT}/logins/gemini " "${CASE_DIR}/claude-calls.l
 assert_grep "Agent backend: claude; model: ${MOCK_LOGIN_MODEL} \(login gemini\)" "${CASE_DIR}/stdout.log"
 assert_eq "$(field final_outcome "$RUN")" complete "outcome"
 assert_grep '^--subject \[Auto-Research\]' "${CASE_DIR}/email.log"
+
+# A completed scoped study from the former rule had no eligible comparison.
+# Preserve its exact prior publication branch, spend and delivered report when
+# its owner explicitly reopens it. All services, including publication, are local.
+new_case resume-completed-cap
+write_run 2026-01-28-completed-cap 11 complete
+RUN="${OUT}/2026-01-28-completed-cap"
+profile=$("${REPO_DIR}/scripts/config.sh" --compute-profile local)
+sed -i "2i compute_profile: \"$profile\"" "${RUN}/state.md"
+sed -i '2i owner: study-owner' "${RUN}/state.md"
+printf '{"exp-001":[]}\n' > "${RUN}/methods-dependencies.json"
+"${MOCK_BIN}/mock-methods" 6 "$RUN" >/dev/null
+review_rc=0
+RESEARCHER_MAX_REVIEW_ROUNDS=1 MOCK_APPROVER_DECISIONS=revise MOCK_APPROVER_COUNTER="${CASE_DIR}/approver-calls" \
+    python3 "$MOCK_REVIEW_HELPER" approve-auto "$RUN" || review_rc=$?
+assert_eq "$review_rc" 5 "saved decision requested revision at the cap"
+echo '# Prior report' > "${RUN}/briefing.md"
+echo '{"figures":[],"reason":"Text-only study."}' > "${RUN}/review-figures.json"
+python3 "$MOCK_REVIEW_HELPER" presentation "$RUN"
+printf '%s\n' '{"status":"complete","outcome":"no-results","reasons":["The automatic approver still asked to revise at its round cap (1 rounds); open blocking findings: approval-1 (open-review-findings.md). Only individually eligible comparisons with prior affirmative approval could proceed."]}' > "${RUN}/run-outcome.json"
+printf 'old private delivery\n' > "${RUN}/.email-sent"
+printf 'old private email\n' > "${RUN}/email-draft.html"
+printf '%s\n' '{"opening_usd":"1.50","operations":{"prior-preparation":{"max_usd":"2","actual_usd":"1"},"reserved-preparation":{"max_usd":"1","actual_usd":null}}}' > "${RUN}/experiment-spend.json"
+cp "${RUN}/experiment-spend.json" "${CASE_DIR}/previous-spend.json"
+make_bare_remote testorg/reopened-study README.md=prior
+target="${REMOTES}/testorg/reopened-study.git"
+original_head=$(git --git-dir="$target" rev-parse main)
+git --git-dir="$target" branch reviewed-study main
+published=https://github.com/testorg/reopened-study/tree/reviewed-study
+printf '%s\n' "$published" > "${RUN}/.repo_url"
+run_researcher RESEARCHER_OWNER=study-owner RESEARCHER_RUN_DIR="$RUN"
+assert_eq "$RC" 2 "a completed study is closed to an ordinary pin"
+run_researcher RESEARCHER_OWNER=other-owner RESEARCHER_RUN_DIR="$RUN" RESEARCHER_REOPEN_CAPPED=true
+assert_eq "$RC" 2 "another owner cannot reopen the study"
+run_researcher RESEARCHER_OWNER=study-owner RESEARCHER_RUN_DIR="$RUN" RESEARCHER_REOPEN_CAPPED=true \
+    RESEARCHER_MAX_REVIEW_ROUNDS=1 "RESEARCHER_GUARD_CMD=echo '!budget hold'"
+assert_eq "$RC" 2 "an active guard leaves the completed study closed"
+assert_eq "$(field status "$RUN")" complete "state preserved"
+run_researcher RESEARCHER_OWNER=study-owner RESEARCHER_RUN_DIR="$RUN" RESEARCHER_REOPEN_CAPPED=true RESEARCHER_MAX_REVIEW_ROUNDS=1
+assert_eq "$RC" 0 "the owner continued the previously published study"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "9 10 11" "the cached approval starts the remaining work without another writer"
+assert_eq "$(cat "${RUN}/.repo_url")" "$published" "the same branch is published"
+cmp "${CASE_DIR}/previous-spend.json" "${RUN}/experiment-spend.json" || fail "existing charges, opening balance or holds changed"; ok
+git --git-dir="$target" merge-base --is-ancestor "$original_head" reviewed-study || fail "lost publication history"; ok
+history="${RUN}/superseded/approval-$(field methods_reopened_revision "$RUN")"
+assert_grep 'old private delivery' "${history}/.email-sent"
+assert_grep 'old private email' "${history}/email-draft.html"
+git --git-dir="$target" ls-tree -r --name-only reviewed-study > "${CASE_DIR}/published-files"
+assert_no_grep 'superseded/approval-.*/(\.email-|email-)' "${CASE_DIR}/published-files"
+assert_grep '^experiments/exp-001/results.md$' "${CASE_DIR}/published-files"
 
 # A run whose Step 11 held its draft at the final reader's round cap, as the
 # former rule did: resumed, it releases that draft with the open findings

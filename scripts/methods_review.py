@@ -5,6 +5,7 @@ Usage:
   methods_review.py plan|presentation RUN [--new-cycle REASON]
   methods_review.py evidence|approve-auto|verify|verify-evidence|verify-presentation RUN
   methods_review.py eligible-experiments RUN
+  methods_review.py finish-auto-review RUN
   methods_review.py verify-experiment RUN ID [--start]
   methods_review.py approve-human RUN REVISION
   methods_review.py check-brief RUN
@@ -22,18 +23,20 @@ exit at the cap (docs/WORKFLOW.md, Review Ledger): the experiments run on that
 revision, or the draft is released, with the open blocking findings reported
 (cap-findings lists them). A presentation packet that differs from the one read
 at the cap only in review receipts written since (inputs under reviews/) is that
-draft still. `verify` admits ordinary capped designs (exit 0). An amended
-prerequisite requires affirmative approval. A dependency map enables
-per-comparison dispatch and requires earlier approval for scoped continuation. Errors use
+draft still. `verify` admits the exact design reviewed at the autonomous approval
+cap (exit 0). A dependency map also permits previously approved comparisons
+to proceed while revision rounds remain. Errors use
 exit 1. Each stage keeps a review ledger (review_ledger.py) that every later round
 of it sees; a later round's new blocking finding must concern an input changed
 since the round that last reviewed it (the certified range). respond records the
 hub's answer to one finding. All completed design critiques are returned to the
 approver, including objections. Evidence objections are returned to the auditor
-for disposition. reopen-declined supersedes a methods-stop.md that only the
-automatic approver's former one-revision limit wrote, so that a resumed run
-re-enters approval (docs/AUTONOMOUS.md, Resuming a run).
+for disposition. reopen-declined restores the last reviewed design of an
+unstarted study stopped by a former automatic approval rule. See
+docs/AUTONOMOUS.md for the pinned, owner-checked recovery of a completed run.
 """
+from __future__ import annotations
+
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -48,10 +51,10 @@ import sys
 import tempfile
 import time
 
-from methods_amendment import REQUEST, current_amendment, history_for
-from researcher_files import digest, file_digest, write_json
+from methods_amendment import REPORT_FILES, REQUEST, current_amendment, history_for
+from researcher_files import atomic_write, digest, file_digest, write_json
 from researcher_lib import (MEASUREMENT_REPAIR_DIR, RUN_CONFIG_FILE, VALID_VERDICTS, log, parse_verdict,
-                            read_frontmatter, scan_experiments)
+                            read_frontmatter, replace_state_fields, scan_experiments)
 from review_ledger import DISPOSITIONS, RECEIPT_FINDING_KEYS, STAGES, Ledger, REVIEWS, comparison_scope
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,10 +82,6 @@ LAST_ROUND = {
 CAP_EXIT_STAGES = tuple(LAST_ROUND)
 # The drafts a final reader reads; any one of them makes a presentation packet.
 DRAFTS = ("briefing.md", "next-steps.md", "paper/paper.tex")
-# What a resumed run moves into superseded/<time>/ when reopen-declined supersedes
-# a methods-stop.md: the stop and the deliverables written after it.
-SUPERSEDED = ("methods-stop.md", "briefing.md", "next-steps.md", "review-figures.json", "paper",
-              "audit/results-audit.md")
 # The ledgers each stage's reviewers see: their own, and the one the stage builds on.
 CONTEXT_STAGES = {"plan": ("plan",), "approval": ("plan", "approval"),
                   "evidence": ("evidence",), "presentation": ("evidence", "presentation")}
@@ -237,17 +236,10 @@ def packet(run: Path, phase: str) -> Packet:
             plan_revision = plan.revision()
             approval = checked_approval(run, plan_revision, actor, approval_path)
             provenance = f"Recorded methods decision: {approval['reviews'][0]['decision']}."
-            if approval["reviews"][0]["decision"] == "revise" and at_round_cap(run, "approval", plan_revision):
-                if amendment:
-                    provenance += (" The approval cap did not authorize the amended prerequisite. "
-                                   "Treat its observations as retrospective.")
-                elif DEPENDENCIES in plan.documents:
-                    provenance += (" The cap did not approve this whole plan. "
-                                   "Use each comparison's verified dispatch record.")
-                else:
-                    provenance += (" The automatic approver still asked for revision in its last round (the round cap), "
-                                   "so the experiments ran on this revision as reviewed, its open blocking approval "
-                                   "findings to be reported as limitations (docs/WORKFLOW.md, Step 8).")
+            if revision_request_at_cap(run, "approval", plan_revision, approval["reviews"][0]):
+                provenance += (" The automatic approver still asked for revision in its last round (the round cap). "
+                               "This reviewed revision was admitted with its open findings as limitations. "
+                               "Assess the retained results against their recorded methods and prerequisites.")
             p.add(run, str(approval_path.relative_to(run)))
         except (FileNotFoundError, ValueError) as error:
             provenance = f"Prospective agreement cannot be verified: {error}"
@@ -401,12 +393,7 @@ def commission(stage: str, actor: str, run: Path, p: Packet, config: ReviewSetti
     if stage in CAPPED_STAGES:
         header += f" Round {in_cycle} of at most {config.max_rounds} in this review cycle."
         if stage in LAST_ROUND and in_cycle >= config.max_rounds:
-            if stage == "approval" and REQUEST in p.documents:
-                header += " This is the last approval round. Only affirmative approval authorizes amended execution."
-            elif stage == "approval" and DEPENDENCIES in p.documents:
-                header += " This is the last approval round. A revision leaves new work pending; previously approved comparisons can be checked individually."
-            else:
-                header += " " + LAST_ROUND[stage]
+            header += " " + LAST_ROUND[stage]
     context = [header]
     settled_elsewhere = []
     for name in CONTEXT_STAGES[stage]:
@@ -485,8 +472,18 @@ def at_round_cap(run: Path, stage: str, revision: str) -> bool:
     """Whether `revision` is the one the last round of `stage` reviewed, in a cycle
     that has had RESEARCHER_MAX_REVIEW_ROUNDS rounds."""
     ledger = Ledger.load(run, stage)
-    return (bool(ledger.rounds) and ledger.rounds[-1]["revision"] == revision
-            and ledger.rounds_in_cycle() >= settings(run).max_rounds)
+    return bool(ledger.rounds) and not ledger.pending_cycle and latest_at_cap(ledger.rounds, revision, settings(run).max_rounds)
+
+
+def latest_at_cap(rounds: list[dict], revision: str, limit: int) -> bool:
+    if not rounds or rounds[-1]["revision"] != revision:
+        return False
+    return sum(r["cycle"] == rounds[-1]["cycle"] for r in rounds) >= limit
+
+
+def revision_request_at_cap(run: Path, stage: str, revision: str, review: dict) -> bool:
+    return (stage in CAP_EXIT_STAGES and review["decision"] == "revise"
+            and (stage != "approval" or review["role"] == "auto") and at_round_cap(run, stage, revision))
 
 
 def receipt_path(run: Path, phase: str, revision: str) -> Path:
@@ -545,10 +542,16 @@ def approval_target(run: Path, plan: Packet, requested: str | None = None) -> tu
 
 def checked_approval(run: Path, revision: str, actor: str, path: Path) -> dict:
     panel = receipt_path(run, "plan", revision)
-    load_receipt(panel, revision, ROLES)
+    reviewed = load_receipt(panel, revision, ROLES)
     saved = load_receipt(path, revision, (actor,))
     if saved.get("panel_digest") != digest(panel.read_bytes()):
         raise ValueError("approval does not match the recorded independent critiques")
+    methods = reviewed.get("methods", {})
+    if REQUEST in methods:
+        target = json.loads(methods[REQUEST])["experiment"]
+        reason = prospective_approval_error(saved, target, json.loads(methods["methods-order.json"]))
+        if reason:
+            raise ValueError(reason)
     return saved
 
 
@@ -607,12 +610,16 @@ def record_dispatch(run: Path, plan: Packet, name: str, approval_path: Path) -> 
     graph = dependency_map(plan.documents[DEPENDENCIES], order)
     current, _ = approval_target(run, plan)
     closure, inputs = scoped_inputs(current.hashes, graph, name)
-    mark_started(run / "experiments" / name, {
+    record = {
         "comparison": name, "reviewed_revision": current.revision(),
         "approval_file": approval_path.name, "inputs": inputs, "study": current.documents["study"],
         "prerequisites": prerequisite_hashes(run, closure - {name}),
         "started_at": datetime.now(timezone.utc).isoformat(),
-    })
+    }
+    approval = json.loads(approval_path.read_text())["reviews"][0]
+    if approval["decision"] == "revise":
+        record["approval_round_limit"] = settings(run).max_rounds
+    mark_started(run / "experiments" / name, record)
 
 
 def verified_dispatch(run: Path, name: str, marker: Path) -> Path:
@@ -633,8 +640,19 @@ def verified_dispatch(run: Path, name: str, marker: Path) -> Path:
     approved = checked_approval(run, filename.split(".", 1)[0], actor, approval_path)
     _, approved_inputs = scoped_inputs(approved["inputs"], graph, name)
     study = record["study"]
-    if (approved["reviews"][0]["decision"] != "approve" or prospective_approval_error(approved, name, order)
-            or datetime.fromisoformat(approved["recorded_at"]) > datetime.fromisoformat(record["started_at"])
+    review = approved["reviews"][0]
+    admitted = review["decision"] == "approve"
+    started = datetime.fromisoformat(record["started_at"])
+    if review["decision"] == "revise" and actor == "auto" and revision == approved["revision"]:
+        # Reconstruct the approval cycle at launch. Later rounds and configuration
+        # changes govern new dispatches and leave this observation's history intact.
+        limit = record["approval_round_limit"]
+        ledger = Ledger.load(run, "approval")
+        rounds = [r for r in ledger.rounds if datetime.fromisoformat(r["recorded_at"]) <= started]
+        admitted = (type(limit) is int and limit > 0 and latest_at_cap(rounds, revision, limit)
+                    and rounds[-1]["decisions"].get("auto") == "revise")
+    if (not admitted or prospective_approval_error(approved, name, order)
+            or datetime.fromisoformat(approved["recorded_at"]) > started
             or record["inputs"] != reviewed_inputs or digest(study.encode()) != reviewed_inputs["study"]
             or approval_inputs(reviewed_inputs, study, approval_path) != approved_inputs
             or record["prerequisites"] != prerequisite_hashes(run, closure - {name})):
@@ -649,14 +667,19 @@ def disputed_comparisons(ledgers, order: list[str]) -> set[str]:
     return affected if affected <= known else known
 
 
-def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
-    """Map eligible IDs to their affirmative approval receipt paths.
+def passed_prerequisites(run: Path) -> set[str]:
+    passed = {entry["id"] for entry in scan_experiments(run)
+              if entry["verdict"] == "PASS" and entry["preflight"] == "ok"}
+    amendment = current_amendment(run)
+    if amendment and amendment["experiment"] in passed:
+        provenance = run / "experiments" / amendment["experiment"] / "lockbox-provenance.md"
+        if not provenance.is_file() or not provenance.read_text().strip():
+            passed.remove(amendment["experiment"])
+    return passed
 
-    Inputs are the current reviewed plan and dependency map, saved plan and
-    approval receipts, the plan/approval/evidence ledgers, and prerequisite
-    results.md and preflight.md. An active prospective amendment requires
-    whole-plan affirmative approval.
-    """
+
+def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
+    """Read the run's review receipts, ledgers and prerequisite results to map each ready comparison to its receipt."""
     order = json.loads(plan.documents["methods-order.json"])
     graph = dependency_map(plan.documents[DEPENDENCIES], order)
     ledgers = {stage: Ledger.load(run, stage) for stage in ("plan", "approval", "evidence")}
@@ -669,11 +692,11 @@ def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
     current_revision = current.revision()
     approval = checked_approval(run, current_revision, actor, path) if path.is_file() else None
 
-    passed = {entry["id"] for entry in scan_experiments(run)
-              if entry["verdict"] == "PASS" and entry["preflight"] == "ok"}
+    passed = passed_prerequisites(run)
     closure = {name: comparison_closure(graph, name) for name in order}
     ready = [name for name in order if closure[name] - {name} <= passed]
-    if approval and approval["reviews"][0]["decision"] == "approve":
+    if approval and (approval["reviews"][0]["decision"] == "approve"
+                     or revision_request_at_cap(run, "approval", current_revision, approval["reviews"][0])):
         disputed = disputed_comparisons([ledgers["evidence"]], order)
         return {name: path for name in ready if prospective_approval_error(approval, name, order) is None
                 and not disputed & closure[name]}
@@ -728,9 +751,15 @@ def check_comparisons(run: Path, experiment: str | None, start: bool) -> int:
         if experiment is None:
             raise ValueError(f"partial execution needs {DEPENDENCIES}")
         rc = run_action("verify", run, None, None)
-        if rc == 0 and start:
+        if rc != 0:
+            return rc
+        amendment = current_amendment(run)
+        if (amendment and experiment in order[order.index(amendment["experiment"]) + 1:]
+                and amendment["experiment"] not in passed_prerequisites(run)):
+            raise ValueError("the amended prerequisite needs a passing pre-flight and result with lockbox provenance")
+        if start:
             mark_started(run / "experiments" / experiment)
-        return rc
+        return 0
     eligible = eligible_comparisons(run, plan)
     if experiment is None:
         pending = [name for name in eligible if not (run / "experiments" / name / "results.md").is_file()]
@@ -749,6 +778,36 @@ def check_comparisons(run: Path, experiment: str | None, start: bool) -> int:
 def require_running_study(run: Path) -> None:
     if (run / "methods-stop.md").exists():
         raise ValueError("a recorded study-wide stop blocks execution")
+
+
+def finish_auto_review(run: Path) -> int:
+    """Read the approval ledger and verify the reviewed design before Step 9.
+
+    Reuse the final receipt or call the automatic reviewer and record its decision.
+    Return ROUND_CAP_EXIT when the final revision request admits the current plan.
+    """
+    if read_frontmatter(run / "state.md").get("mode") != "autonomous" or (run / "methods-stop.md").exists():
+        return 0
+    ledger = Ledger.load(run, "approval")
+    limit = settings(run).max_rounds
+    rounds = ledger.rounds_in_cycle()
+    if rounds < limit - 1 or not (run / REVIEWS / "plan").is_dir():
+        return 0
+    revision = packet(run, "plan").revision()
+    if not receipt_path(run, "plan", revision).is_file():
+        return 0
+    if rounds >= limit and not latest_at_cap(ledger.rounds, revision, limit):
+        return 0
+    for stage in (ledger, Ledger.load(run, "plan"), Ledger.load(run, "evidence")):
+        if stage.rounds and "stop" in stage.rounds[-1]["decisions"].values():
+            return 0
+    # All non-cap decisions return to the ordinary Step 8 writer, which reuses
+    # this receipt. No extra reviewer or extra round is commissioned.
+    if run_action("approve-auto", run, None, None) != ROUND_CAP_EXIT:
+        return 0
+    if run_action("verify", run, None, None) != 0:
+        raise ValueError("the final automatic revision request does not cover the current methods")
+    return ROUND_CAP_EXIT
 
 
 def run_action(action: str, run: Path, approved_revision: str | None, new_cycle: str | None) -> int:
@@ -787,12 +846,8 @@ def run_action(action: str, run: Path, approved_revision: str | None, new_cycle:
     if action.startswith("verify") or path.is_file():
         saved = (checked_approval(run, rev, actor, path) if phase == "approval"
                  else load_receipt(path, rev, ROLES if phase == "plan" else (phase,)))
-        if amendment:
-            order = json.loads(p.documents["methods-order.json"])
-            reason = prospective_approval_error(saved, amendment["experiment"], order)
-            if reason:
-                raise ValueError(reason)
-        decision = saved["reviews"][0]["decision"]
+        reviews = saved["reviews"]
+        decision = reviews[0]["decision"]
         if new_cycle:
             raise ValueError(f"a receipt already covers revision {rev}; a new cycle starts on a revision not yet reviewed")
         if not action.startswith("verify") and action != "approve-human":
@@ -843,12 +898,8 @@ def run_action(action: str, run: Path, approved_revision: str | None, new_cycle:
     if action == "verify-evidence":
         print(f"{decision} {path}")
         return 0
-    capped = phase in CAP_EXIT_STAGES and decision == "revise" and at_round_cap(run, phase, rev)
+    capped = revision_request_at_cap(run, phase, rev, reviews[0])
     if capped:
-        if amendment or (phase == "approval" and DEPENDENCIES in p.documents):
-            print(rev)
-            log("The approval cap alone does not authorize this plan. Check eligibility for already approved comparisons.")
-            return ROUND_CAP_EXIT
         log(f"{phase} review: revision {rev} was reviewed in the last round of its cycle and its reviewer still "
             f"asks for revision. Take the stage's exit at the round cap (docs/WORKFLOW.md, Review Ledger): "
             + ("the experiments run on this revision, its open blocking findings reported as limitations."
@@ -930,11 +981,7 @@ def cap_findings(run: Path) -> int:
             plan_open = Ledger.load(run, "plan").open_blocking()
             ids.extend(f["id"] for f in plan_open)
             authorization = f"The cap permits autonomous execution on revision {revision}."
-            if current_amendment(run):
-                authorization = f"The cap did not authorize the amended prerequisite on revision {revision}."
-            elif (run / DEPENDENCIES).is_file():
-                authorization = "Only individually eligible comparisons with prior affirmative approval could proceed."
-            elif read_frontmatter(run / "state.md").get("mode") == "interactive":
+            if read_frontmatter(run / "state.md").get("mode") == "interactive":
                 authorization = f"Human approval could not be verified for revision {revision}."
                 try:
                     plan, path = approval_target(run, packet(run, "plan"))
@@ -980,29 +1027,75 @@ def cap_findings(run: Path) -> int:
     return 0
 
 
+def completed_cap_stop(run: Path, history: Path, revision: str, approval_time: str) -> str | None:
+    """Read the saved outcome, final report receipt and later decisions.
+
+    Return a reason to keep the study closed, or None for a documented cap stop.
+    """
+    outcome_file = run / "run-outcome.json"
+    if not outcome_file.exists():
+        outcome_file = history / "run-outcome.json"  # A retry after the old report was moved.
+    if not outcome_file.is_file():
+        return "no saved outcome identifies the former approval cap"
+    outcome = json.loads(outcome_file.read_text())
+    if (outcome.get("status"), outcome.get("outcome")) != ("complete", "no-results"):
+        return "this is not a finished no-results study"
+    if outcome.get("publish_state") == "pushed" and not any(
+            path.is_file() and path.read_text().strip() for path in (run / ".repo_url", history / ".repo_url")):
+        return "the original published branch is missing"
+    old_rules = (f"The cap did not authorize the amended prerequisite on revision {revision}.",
+                 "Only individually eligible comparisons with prior affirmative approval could proceed.")
+    if not any(note.startswith("The automatic approver still asked to revise at its round cap ")
+               and note.endswith(old_rules) for note in outcome.get("reasons", [])):
+        return "the saved outcome does not identify a stop under a former approval cap rule"
+    reader = Ledger.load(run, "presentation")
+    if not reader.rounds:
+        return "the final reader did not record the stop it reviewed"
+    last = reader.rounds[-1]["revision"]
+    report = load_receipt(receipt_path(run, "presentation", last), last, ("presentation",))
+    stop = run / "methods-stop.md"
+    fingerprint = digest(stop.read_bytes()) if stop.is_file() else None
+    if report["inputs"].get("methods-stop.md") != fingerprint:
+        return "the study stop changed after the final reading"
+    if fingerprint:
+        # The automated outcome note can coexist with a separate hub stop.
+        # Recover only when the stop itself identifies the approval cap.
+        heading = stop.read_text().lstrip().partition("\n")[0].lower()
+        if not (re.search(r"\b(?:cap|limit)\b", heading) and re.search(r"\b(?:approv(?:al|er)|revision)\b", heading)):
+            return "the reviewed stop does not attribute the decision to the approval cap"
+    evidence = Ledger.load(run, "evidence")
+    if evidence.open_blocking() or (evidence.rounds and "stop" in evidence.rounds[-1]["decisions"].values()):
+        return "an independent evidence objection or stop still stands"
+    for path in (run / REVIEWS / "approval").glob("*.json"):
+        if path.name == "ledger.json":
+            continue
+        roles = [entry["role"] for entry in json.loads(path.read_text())["reviews"]]
+        if roles != ["human"]:
+            continue
+        saved = checked_approval(run, path.name.split(".")[0], "human", path)
+        if datetime.fromisoformat(saved["recorded_at"]) >= datetime.fromisoformat(approval_time):
+            return "a later human methods decision takes precedence"
+    return None
+
+
 def reopen_declined(run: Path) -> int:
-    """Supersede a methods-stop.md that only the automatic approver's former
-    one-revision limit wrote, for a resumed run: the approver's last round asked
-    for revision (it did not stop), on the revision the plan critics reviewed
-    last (no plan was revised and reviewed after it, as one is when the hub stops
-    a revised plan for want of a feasible comparison), and no experiment has
-    started. Restores the
-    plan files edited since that round from its plan receipt, moves the stop and
-    the deliverables written after it into superseded/<time>/ (kept as history,
-    never deleted), and arms a new presentation cycle for the new draft and, below
-    the round cap, the plan cycle the approver's request starts. Step 8 then
-    takes the approver's decision under the current rule. Prints, as JSON,
-    `reopened` and either `why` not or what it did; writes nothing when not."""
+    """Reopen an unstarted study halted by a former approval rule.
+
+    Archive its stop and report, restore the reviewed methods, update the ledgers
+    and state for Step 8, and print the recovery decision as JSON.
+    """
     def stays(why: str) -> int:
         print(json.dumps({"reopened": False, "why": why}))
         return 0
 
-    if not (run / "methods-stop.md").is_file():
+    state_file = run / "state.md"
+    state = read_frontmatter(state_file)
+    stop = run / "methods-stop.md"
+    if not stop.is_file() and not (state.get("status") == "complete" and (run / DEPENDENCIES).is_file()
+                                   and not state.get("methods_reopened")):
         return stays("there is no methods-stop.md")
-    if read_frontmatter(run / "state.md").get("mode") != "autonomous":
+    if state.get("mode") != "autonomous":
         return stays("the run is not autonomous")
-    if current_amendment(run):
-        return stays("the explicit methods amendment governs this run")
     started = sorted(d.name for d in (run / "experiments").glob("exp-*")
                      if (d / "started").exists() or (d / "results.md").exists())
     if started:
@@ -1015,11 +1108,29 @@ def reopen_declined(run: Path) -> int:
     if decided != ["revise"]:
         return stays(f"the approver's last round decided {', '.join(decided) or 'nothing'}, not revise")
     revision = last["revision"]
+    history = run / "superseded" / f"approval-{revision}"
+    if history.resolve() != history:
+        raise ValueError("the approval archive must be inside the run")
+    if (history / "methods-stop.md").exists():
+        return stays("the stop for this approval revision was already superseded")
     plan_rounds = Ledger.load(run, "plan").rounds
     if plan_rounds and plan_rounds[-1]["revision"] != revision:
         return stays(f"the plan was revised and reviewed again after approval round {last['round']}, so the stop "
                      "came after that revision, not from the approver's revision limit")
-    receipt = json.loads(receipt_path(run, "plan", revision).read_text())
+    config = settings(run)
+    rounds = approval.rounds_in_cycle()
+    original = history / "state.md"
+    before = read_frontmatter(original) if original.is_file() else state
+    if before.get("status") == "complete" or current_amendment(run):
+        if before.get("status") != "complete" or rounds < config.max_rounds:
+            return stays("the completed study did not stop at the automatic approval cap")
+        why = completed_cap_stop(run, history, revision, last["recorded_at"])
+        if why:
+            return stays(why)
+    recorded = checked_approval(run, revision, "auto", receipt_path(run, "approval", revision))
+    if recorded["reviews"][0]["decision"] != "revise":
+        return stays("the automatic approval receipt did not request revision")
+    receipt = load_receipt(receipt_path(run, "plan", revision), revision, ROLES)
     methods, reviewed = receipt["methods"], receipt["inputs"]
     current = packet(run, "plan").hashes
     differ = sorted(name for name in set(current) | set(reviewed) if current.get(name) != reviewed.get(name))
@@ -1027,12 +1138,21 @@ def reopen_declined(run: Path) -> int:
     if kept:
         return stays(f"inputs changed since approval round {last['round']} that its plan receipt does not keep "
                      f"({', '.join(kept)}), so the reviewed revision cannot be restored")
-    config = settings(run)
-    rounds = approval.rounds_in_cycle()
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    history = run / "superseded" / stamp
+    history.mkdir(parents=True, exist_ok=True)
+    for name in ("state.md", RUN_CONFIG_FILE, ".repo_url", ".publish_branch", "README.md"):
+        # The original publication and branch remain usable by the runner.
+        # Keep its README under a separate name from the archive's explanation.
+        snapshot = history / ("published-README.md" if name == "README.md" else name)
+        if (run / name).is_file() and not snapshot.exists():
+            atomic_write(snapshot, (run / name).read_bytes().decode("utf-8"))
     moved = []
-    for name in SUPERSEDED:
+    # Retain the stop until all other moves and the state transition have succeeded.
+    for name in (*REPORT_FILES, "audit/results-audit.md"):
+        if name == "methods-stop.md":
+            continue
+        if (history / name).exists():
+            moved.append(name)
+            continue
         if (run / name).exists():
             (history / name).parent.mkdir(parents=True, exist_ok=True)
             (run / name).rename(history / name)
@@ -1042,10 +1162,14 @@ def reopen_declined(run: Path) -> int:
         (run / name).write_text(methods[name], encoding="utf-8")
     if packet(run, "plan").revision() != revision:
         raise ValueError(f"restoring {', '.join(differ)} did not give back revision {revision}")
-    reason = (f"methods-stop.md came only from the automatic approver's former one-revision limit: its round "
+    reason = (f"the automatic approver asked for revision at its {config.max_rounds}-round cap"
+              if rounds >= config.max_rounds else
+              f"methods-stop.md came only from the automatic approver's former one-revision limit: its round "
               f"{last['round']} asked for revision, and approval now allows {config.max_rounds} rounds")
+    if stop.exists():
+        moved.append("methods-stop.md")
     (history / "README.md").write_text(
-        f"# Superseded on {stamp}\n\n{reason}. These files were written after that stop and are kept as "
+        f"# Superseded methods stop\n\n{reason}. These files were written after that stop and are kept as "
         f"history: {', '.join(moved)}. The resumed run re-entered Step 8 on revision {revision}"
         + (f"; restored from reviews/plan/{revision}.json: {', '.join(differ)}." if differ else ".") + "\n",
         encoding="utf-8")
@@ -1057,6 +1181,14 @@ def reopen_declined(run: Path) -> int:
     if presentation.rounds:
         presentation.arm_cycle(f"{reason}: the draft it led to is superseded, and a new draft follows")
         presentation.save()
+    replace_state_fields(state_file, {
+        "current_step": "7", "status": "methods_reopened", "audit_round": "0",
+        "methods_reopened": json.dumps(f"{reason}; superseded files in {history.relative_to(run)}"),
+        "methods_reopened_revision": revision,
+    }, {"audit_exit_reason", "review_hold", "timed_out", "final_outcome", "publish_state", "undelivered",
+        "release_status", "paper_compiled", "presentation_revision", "presentation_released_at_cap"})
+    if stop.exists():
+        stop.rename(history / "methods-stop.md")
     log(f"Reopened the methods decision: {reason}. Moved to {history.relative_to(run)}: {', '.join(moved)}"
         + (f"; restored {', '.join(differ)}" if differ else ""))
     print(json.dumps({"reopened": True, "revision": revision, "approval_rounds": rounds, "cap": config.max_rounds,
@@ -1107,6 +1239,7 @@ def main() -> int:
         if name in CYCLE_STAGES:
             action.add_argument("--new-cycle", metavar="REASON",
                                 help="start a new review cycle, giving the decision that warrants it")
+    actions.add_parser("finish-auto-review").add_argument("run", type=Path)
     actions.add_parser("eligible-experiments").add_argument("run", type=Path)
     comparison = actions.add_parser("verify-experiment")
     comparison.add_argument("run", type=Path)
@@ -1136,6 +1269,8 @@ def main() -> int:
             return check_brief(run)
         with (run / ".methods-review.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            if args.action == "finish-auto-review":
+                return finish_auto_review(run)
             if args.action in {"eligible-experiments", "verify-experiment"}:
                 return check_comparisons(run, getattr(args, "experiment", None), getattr(args, "start", False))
             if args.action == "respond":

@@ -52,7 +52,7 @@ output/<run-id>/
 ├── rethink-rationale.md        # Why the approach does not hold, after RETHINK or UNSALVAGEABLE (autonomous)
 ├── methods-stop.md             # Why a stated stop ended the proposal before execution
 ├── open-review-findings.md     # Blocking review findings the run went past at a round cap (autonomous)
-├── superseded/<time>/          # A former rule's stop and what followed it, kept when a resume supersedes it (autonomous)
+├── superseded/                 # Earlier reports and decisions, filed by amendment ID or approval revision
 ├── experiments/
 │   ├── exp-001/
 │   │   ├── plan.md
@@ -281,7 +281,7 @@ When an autonomous run hands the decision to Titus and switches to interactive m
 ## Step 8: Record approval
 
 - **Interactive.** After Titus explicitly approves the revision presented in Step 7, run `approve-human RUN REVISION`. Recheck the receipt with `verify RUN`. A reply about a previous revision cannot approve the new one.
-- **Autonomous.** Run `approve-auto RUN`. The fresh approver may approve (exit 0), request a revision (3) or stop (4), in up to `RESEARCHER_MAX_REVIEW_ROUNDS` rounds, the cap of every review loop ([Review Ledger](#review-ledger)). On 3 answer the approver's blocking findings in the approval ledger. Run any [eligible previously approved comparisons](#scoped-comparison-dispatch), then return deferred work to Step 6 in the cycle the approver's request started. When the approver still asks for revision in its last round, `approve-auto` exits 5. For ordinary whole-plan runs, `verify RUN` admits that revision as reviewed. With a dependency map, only previously approved work that passes the scoped checks can proceed. For an [explicit prospective amendment of a finished run](AUTONOMOUS.md#amending-a-finished-study), execution needs affirmative approval, so exit 5 goes to the retained-evidence audit. In either case, `cap-findings RUN` lists the approver's and plan critics' open blocking findings for the report's Limitations. A stop (4) ends this experiment proposal: record why in `methods-stop.md` and go to the no-experiments audit. If experiments already ran, preserve their scope and audit their evidence without further empirical work. Other nonzero exits are operational errors, which leave the run resumable and confer no approval.
+- **Autonomous.** Run `approve-auto RUN`. The fresh approver may approve (exit 0), request a revision (3) or stop (4), in up to `RESEARCHER_MAX_REVIEW_ROUNDS` rounds, the cap of every review loop ([Review Ledger](#review-ledger)). On 3 answer the approver's blocking findings in the approval ledger. Run any [eligible previously approved comparisons](#scoped-comparison-dispatch), then return deferred work to Step 6 in the cycle the approver's request started. When the approver still asks for revision in its last round, `approve-auto` exits 5. The last request to revise admits the exact reviewed revision for execution, including amended studies and plans with a dependency map. Verify it with `verify RUN`; Step 9 still checks each experiment's prerequisites and launch conditions. List the approver's and critics' open findings in Limitations with `cap-findings RUN`. A stop (4) ends this experiment proposal: record why in `methods-stop.md` and go to the no-experiments audit. If experiments already ran, preserve their scope and audit their evidence without further empirical work. Other nonzero exits are operational errors, which leave the run resumable and confer no approval.
 - Record the disposition, revision, `criteria_approved` and stopping agreement in state.md. Interactive mode carries out the decision already made in Step 7. Automatic mode adopts the reviewed stopping rules, which stop the experiments only on results (Step 9). A material change to criteria, inputs, controls, analysis, execution order or stopping rules needs another round of reviews and approval before the changed work runs; once the approver has had its rounds, the changed work does not run and the report says so. Record when prior outcomes were observed.
 
 ## Step 9: Execute Experiments
@@ -425,7 +425,7 @@ review inputs.
 comparisons. Run `methods_review.py verify-experiment RUN ID --start` immediately
 before dispatch. The scoped start record binds the comparison to its approved
 material and prerequisite evidence. The retained-evidence audit can verify
-that record after unrelated methods change. When the current revision is disputed, this
+that record after unrelated methods change. While revision rounds remain open, this
 requires a fresh review of that revision and a prior affirmative approval of
 the exact comparison and dependency plans. Shared inputs must be unchanged.
 Blocking findings cannot affect the comparison or a prerequisite. Every
@@ -433,8 +433,9 @@ prerequisite needs a recorded PASS with a readable pre-flight record.
 An affirmative methods approval can accept earlier plan objections. Open
 evidence objections still block affected comparisons and their dependents.
 Previously approved work that meets these checks can proceed while the hub
-resolves other comparisons. A cap does not approve disputed work on this
-path. Older studies without a dependency map keep whole-plan verification.
+resolves other comparisons. At the autonomous approval cap, use the last reviewed
+revision under [Step 8](#step-8-record-approval). Older studies without a
+dependency map keep whole-plan verification.
 
 ### Findings and review rounds
 
@@ -451,7 +452,7 @@ At the round cap each stage ends this way:
 | Stage | Exit |
 |---|---|
 | Plan | Present the last reviewed revision, unedited, with its open blocking findings as unresolved objections (Step 7); in automatic mode the approver decides on that revision (Step 8). Approval binds to the reviewed inputs, so first undo any edit made after that round: `reviews/plan/<revision>.json` keeps the reviewed methods text under `methods`. |
-| Approval (automatic) | Ordinary whole-plan experiments run on the last reviewed revision. Scoped work at the cap is limited to individually eligible comparisons with prior affirmative approval. A prospective amendment without affirmative approval goes to the retained-evidence audit. The approval and plan findings go into Limitations (Step 8). |
+| Approval (automatic) | Proceed to execution under [Step 8](#step-8-record-approval). |
 | Evidence | The audit loop ends at R_MAX (Step 10), and the open findings go to Limitations. |
 | Presentation | Interactive: ask Titus whether to release the last reviewed draft with its open blocking findings listed, or to revise it in a new cycle. Automatic: release the last reviewed draft, unedited, with its open blocking findings listed in `open-review-findings.md` and the run's outcome, which the email and the issue comment carry. A review whose receipt was recorded after the reader's last round, which the reader did not see, adds its stage's open blocking findings to that list (`cap-findings`), whether the reader's last round asked for revision or approved. |
 

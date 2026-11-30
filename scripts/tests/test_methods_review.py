@@ -374,7 +374,7 @@ class ReviewTest(unittest.TestCase):
         self.invoke("presentation")
         self.invoke("verify-presentation")
         args = self.records()[-1]["args"]
-        self.assertEqual(args[args.index("--image") + 1], str(self.run / "paper/figures/primary.png"))
+        self.assertTrue((self.run / "paper/figures/primary.png").samefile(args[args.index("--image") + 1]))
         self.write("paper/figures/primary.png", "changed")
         self.invoke("verify-presentation", code=1)
         self.write("review-figures.json", '{"figures":["../external.png"],"reason":""}')
@@ -668,6 +668,38 @@ class ReviewTest(unittest.TestCase):
         self.assertNotIn("experiments ran", report["markdown"])
         self.assertIn("approval-1", report["ids"])
 
+    def test_scoped_cap_admits_the_reviewed_plan_with_its_dependencies_and_limitations(self):
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":["exp-f01"]}')
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="3", DECISION="revise", RECHECK="open")
+        self.invoke("plan")
+        for i in (1, 2):
+            self.invoke("approve-auto", code=3)
+            self.invoke("verify-experiment", "exp-f01", code=1)
+            self.revise_plan(f"Refine the second comparison after round {i}.")
+        revision = self.invoke("approve-auto", code=5)
+        self.assertEqual(self.invoke("verify"), revision)
+        self.assertEqual(self.invoke("eligible-experiments"), "exp-f01")
+        self.assertIn("approval-3", json.loads(self.invoke("cap-findings"))["ids"])
+        self.invoke("verify-experiment", "exp-f02", "--start", code=1)
+        self.invoke("verify-experiment", "exp-f01", "--start")
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
+        self.invoke("verify-experiment", "exp-f02", code=1)
+        self.write("experiments/exp-f01/preflight.md", "| method-fidelity | PASS | fixture |\n")
+        self.env.update(DECISION="approve")
+        self.invoke("evidence")
+        self.assertIn("Verified prospective dispatch for exp-f01", self.records()[-1]["prompt"])
+        self.assertIn("still asked for revision in its last round", self.records()[-1]["prompt"])
+        self.invoke("verify-experiment", "exp-f02")
+        self.write("experiments/exp-f02/plan.md", "This change has never been reviewed.")
+        self.invoke("verify-experiment", "exp-f02", "--start", code=1)
+
+        # Further methods review cannot invalidate the receipt that admitted an earlier launch.
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="4", RECHECK="resolved")
+        self.invoke("plan")
+        self.invoke("approve-auto")
+        self.invoke("evidence")
+        self.assertIn("Verified prospective dispatch for exp-f01", self.records()[-1]["prompt"])
+
     def test_a_stop_at_the_cap_still_stops(self):
         self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="1", DECISION="stop")
         self.invoke("plan")
@@ -755,6 +787,103 @@ class ReviewTest(unittest.TestCase):
         self.assertNotIn("pending_cycle", self.ledger("plan"))
         self.assertEqual(self.invoke("approve-auto", code=5), revision)
         self.assertEqual(self.invoke("verify"), revision)
+
+    def finished_capped_amendment(self):
+        self.amend_inconclusive_study()
+        self.write("experiments/exp-f01/plan.md", "Freeze the amended procedure first.")
+        self.write("fresh-lockbox-plan.md", "Check against the exposed cases before scoring.")
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="1", DECISION="revise")
+        revision = self.invoke("plan")
+        self.invoke("approve-auto", code=5)
+        state = self.run / "state.md"
+        state.write_text(state.read_text().replace("status: methods_amended", "status: complete")
+                         .replace("current_step: 5", "current_step: 11"))
+        self.write("methods-stop.md", "Stopped at the amendment approval cap.")
+        old_reason = (f"The automatic approver still asked to revise at its round cap (1 rounds); "
+                      f"open blocking findings: approval-1 (open-review-findings.md). "
+                      f"The cap did not authorize the amended prerequisite on revision {revision}.")
+        self.write("run-outcome.json", json.dumps({"status": "complete", "outcome": "no-results", "reasons": [old_reason]}))
+        self.draft("Previous report.")
+        self.env["DECISION"] = "approve"
+        self.invoke("presentation")
+        self.write(".email-sent", "First delivery.")
+        self.write("email-draft.html", "Original message.")
+        self.write("experiment-spend.json", '{"opening_usd":"1.50","operations":{}}')
+        self.write(".publish_branch", "existing-branch")
+        return revision
+
+    def test_reopen_finished_capped_amendment_keeps_previous_publication_and_charges(self):
+        revision = self.finished_capped_amendment()
+        request = (self.run / "methods-amendment.json").read_bytes()
+        state = self.run / "state.md"
+        old_state = state.read_bytes()
+        outcome = self.run / "run-outcome.json"
+        outcome.write_text(json.dumps({**json.loads(outcome.read_text()), "publish_state": "pushed"}))
+        self.assertIn("published branch", json.loads(self.invoke("reopen-declined"))["why"])
+        self.write(".repo_url", "https://github.com/example/study/tree/existing-branch")
+        # A filesystem error after the old report is archived must allow the same retry.
+        blocked = self.run / "superseded" / f"approval-{revision}" / "README.md"
+        blocked.mkdir(parents=True)
+        self.invoke("reopen-declined", code=1)
+        self.assertFalse((self.run / "run-outcome.json").exists())
+        self.assertEqual(state.read_bytes(), old_state)
+        self.assertTrue((self.run / "methods-stop.md").is_file())
+        blocked.rmdir()
+        result = json.loads(self.invoke("reopen-declined"))
+        self.assertTrue(result["reopened"] and result["at_cap"])
+        self.assertEqual(result["revision"], revision)
+        history = self.run / result["moved_to"]
+        self.assertEqual((history / "state.md").read_bytes(), old_state)
+        for name in ("briefing.md", "run-outcome.json", ".email-sent", "email-draft.html", "methods-stop.md"):
+            self.assertTrue((history / name).is_file(), name)
+            self.assertFalse((self.run / name).exists(), name)
+        self.assertIn("current_step: 7", state.read_text())
+        self.assertIn("status: methods_reopened", state.read_text())
+        self.assertEqual((self.run / "methods-amendment.json").read_bytes(), request)
+        self.assertEqual(json.loads((self.run / "experiment-spend.json").read_text())["opening_usd"], "1.50")
+        self.assertEqual((self.run / ".publish_branch").read_text(), "existing-branch")
+        # If the process stopped after writing state but before the last rename,
+        # a retry finishes the transaction and keeps the original snapshots.
+        (history / "methods-stop.md").rename(self.run / "methods-stop.md")
+        retry = json.loads(self.invoke("reopen-declined"))
+        self.assertEqual((retry["reopened"], retry["moved_to"]), (True, result["moved_to"]))
+        self.assertEqual((history / "state.md").read_bytes(), old_state)
+        self.assertFalse(json.loads(self.invoke("reopen-declined"))["reopened"])
+
+    def test_finished_cap_recovery_preserves_a_later_stop_or_separate_evidence_veto(self):
+        revision = self.finished_capped_amendment()
+        stop = self.run / "methods-stop.md"
+        old_stop = stop.read_text()
+        stop.write_text("The owner has now stopped this study.")
+        self.assertIn("changed after the final reading", json.loads(self.invoke("reopen-declined"))["why"])
+        self.invoke("presentation", "--new-cycle", "Review the owner stop")
+        self.assertIn("does not attribute", json.loads(self.invoke("reopen-declined"))["why"])
+        stop.write_text(old_stop)
+        # Start a fresh reading cycle for the original draft after the operator stop test.
+        self.write("briefing.md", "Updated explanation of the original cap stop.")
+        self.invoke("presentation", "--new-cycle", "Update the explanation for the reader")
+        state = self.run / "state.md"
+        old_state = state.read_text()
+        state.write_text(old_state.replace("mode: autonomous", "mode: interactive"))
+        self.invoke("approve-human", revision)
+        state.write_text(old_state)
+        self.assertIn("human", json.loads(self.invoke("reopen-declined"))["why"])
+        self.write("experiments/exp-f01/results.md", "## Verdict: INCONCLUSIVE\n")
+        self.write("audit/results-audit.md", "The evidence cannot support this design.")
+        self.env["DECISION"] = "stop"
+        self.invoke("evidence", code=4)
+        (self.run / "experiments/exp-f01/results.md").unlink()
+        self.assertIn("evidence", json.loads(self.invoke("reopen-declined"))["why"])
+        self.assertEqual(stop.read_text(), old_stop)
+
+    def test_reopen_finished_study_refuses_revise_below_cap(self):
+        self.declined_run(1, cap=3)
+        state = self.run / "state.md"
+        state.write_text(state.read_text().replace("mode: autonomous", "mode: autonomous\nstatus: complete"))
+        self.write("run-outcome.json", '{"status":"complete","outcome":"no-results","counts":{"PLANNED":2}}')
+        result = json.loads(self.invoke("reopen-declined"))
+        self.assertFalse(result["reopened"])
+        self.assertTrue((self.run / "methods-stop.md").is_file())
 
     def test_reopen_leaves_a_stop_made_after_a_later_plan_review(self):
         # The approver asks for a revision below the cap; the revised plan is reviewed
@@ -881,13 +1010,21 @@ class ReviewTest(unittest.TestCase):
         (target / "started").unlink()
         self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="1", DECISION="revise")
         self.invoke("approve-auto", code=5)
-        self.assertIn("Only affirmative approval authorizes amended execution.", self.records()[-1]["prompt"])
-        self.assertNotIn("the experiments run on this revision", self.records()[-1]["prompt"])
-        self.invoke("verify", code=5)
+        self.assertIn("the experiments run on this revision", self.records()[-1]["prompt"])
+        self.invoke("verify")
+        self.invoke("verify-experiment", "exp-f01", "--start")
+        self.invoke("verify-experiment", "exp-f02", code=1)
+        report = json.loads(self.invoke("cap-findings"))
+        self.assertIn("approval-1", report["ids"])
+        self.assertIn("The cap permits autonomous execution", report["markdown"])
         for verdict in ("PASS", "FAIL", "MIXED", "PARTIAL"):
             with self.subTest(verdict=verdict):
                 self.write("experiments/exp-f01/results.md", f"## Verdict: {verdict}\n")
                 self.invoke("evidence", code=1)
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
+        self.write("experiments/exp-f01/preflight.md", "| method-fidelity | PASS | fixture |\n")
+        self.invoke("verify-experiment", "exp-f02", code=1)
         self.write("experiments/exp-f01/lockbox-provenance.md", "Judge frozen before fresh confirmation disclosure.")
+        self.invoke("verify-experiment", "exp-f02")
         self.env["DECISION"] = "approve"
         self.invoke("evidence")

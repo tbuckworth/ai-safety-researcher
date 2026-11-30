@@ -44,7 +44,7 @@ from collections.abc import Mapping
 from html.parser import HTMLParser
 from pathlib import Path
 
-from researcher_files import RUN_CONFIG_FILE
+from researcher_files import RUN_CONFIG_FILE, atomic_write
 
 # The agent backends a run can use (RESEARCHER_BACKEND). Each one labels the
 # issues it works on with status_label(). A backend added here also needs a branch
@@ -171,6 +171,20 @@ def read_frontmatter(path: Path) -> dict[str, str]:
         if match:
             fields.setdefault(match.group(1), _scalar(match.group(2)))
     return fields
+
+
+def replace_state_fields(path: Path, fields: dict[str, str], remove=()) -> None:
+    """Replace scalar run-state fields together, preserving the rest of the frontmatter and body."""
+    lines = path.read_text().splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        raise ValueError("state.md has no frontmatter")
+    end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), None)
+    if end is None:
+        raise ValueError("state.md has unclosed frontmatter")
+    keys = fields.keys() | set(remove)
+    kept = [line for line in lines[1:end] if line.split(":", 1)[0] not in keys]
+    atomic_write(path, "".join([lines[0], *kept, *(f"{key}: {value}\n" for key, value in fields.items()),
+                                *lines[end:]]))
 
 
 def local_runs(output_dir: Path) -> list[dict[str, str]]:

@@ -236,7 +236,8 @@ spending limit on the provider account or project.
 | `RESEARCHER_STEP_ATTEMPTS` | Attempts at a step that ends without advancing (default 3), after which the run is marked `failed` |
 | `RESEARCHER_RETRY_DELAY_SECONDS` | Delay between provider retries |
 | `RESEARCHER_JOB_WAIT_CMD` | A run setting (see [Resuming a run](#resuming-a-run)): a command printing outstanding external job ids for the run (`{run_id}` substituted). It exits 0 with its answer (no output: no jobs); a non-zero exit is an error, logged with its stderr, and the answer is unknown. While it prints anything or cannot answer, a non-advancing step waits instead of spending an attempt. Set automatically by the `mats` profile |
-| `RESEARCHER_RUN_DIR` | Resume exactly this run directory, or exit 2 if it is finished, missing or interactive; never another unfinished run or the queue |
+| `RESEARCHER_RUN_DIR` | Resume exactly this run directory. A finished run requires an explicit [methods amendment](#amending-a-finished-study). |
+| `RESEARCHER_AMENDMENT_FILE` | Operator request to restart design in a pinned, finished autonomous run with outcome `no-results`. |
 | `RESEARCHER_NO_RESUME=true` | Start fresh (with `RESEARCHER_ISSUE` or the queue) without resuming any unfinished run |
 | `RESEARCHER_OWNER` | Mark the runs this caller creates (`owner:` in `state.md`, kept through every step). A run with an owner is resumed only by a caller with the same `RESEARCHER_OWNER` or through `RESEARCHER_RUN_DIR`, never by a plain cron run. agent-board's spare launcher sets `agent-spare` |
 | `RESEARCHER_ALLOW_CONFIG_CHANGE=true` | Let a resume set a run setting to a value other than the one the run saved (the run's owner may without it); see [Resuming a run](#resuming-a-run) |
@@ -321,6 +322,40 @@ accepted change and adds it to `changes`; it refuses any other one, naming the
 setting, and exits 2. A run that predates `run-config.json` keeps the
 backend in its `state.md` and takes its other settings from the launch that
 first resumes it, which then records them.
+
+### Amending a finished study
+
+Use a new amendment ID and name the inconclusive prerequisite. Save an
+operator request such as:
+
+```json
+{
+  "id": "revised-judge",
+  "experiment": "exp-001",
+  "direction": "Amend the judge while retaining the original success criterion.",
+  "lockbox": "Source a fresh confirmation set disjoint from both scored sets. Freeze the judge, prompt and rubric before opening it."
+}
+```
+
+```bash
+RESEARCHER_RUN_DIR=/path/to/finished-run \
+RESEARCHER_AMENDMENT_FILE=/path/to/amendment.json \
+scripts/researcher-cron.sh
+```
+
+Supply the saved run owner or the ordinary configuration-change permission
+when changing a saved setting, such as `RESEARCHER_COMPUTE_BUDGET_USD` for a
+paid profile. The runner keeps the original run identity and its publication
+target. It saves the original result, audit, reviews, report and delivery
+records under `superseded/amendment-<id>/` and resumes at Step 6. Previously
+completed work for other experiments stays in place. The old target's
+preparation and raw data remain available in the archive.
+
+After interruption, use the same request and run directory. Once the
+amendment is active, an ordinary pinned resume continues it. A finished
+amendment ID cannot be replayed. The revised target plan and
+`fresh-lockbox-plan.md` require affirmative prospective methods approval
+before the revised experiment can start.
 
 ### A run stopped at a review cap by a former rule
 

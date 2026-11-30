@@ -383,6 +383,16 @@ If `state.md` contains `is_followup: true`:
 
 ## Step 6: Write and challenge the methods
 
+For a prospective amendment, read `methods-amendment.json` and the original
+records under `superseded/amendment-<id>/`. Revise only the named prerequisite
+and preserve the earlier criterion and all unaffected results. Reuse original
+preparation and code from the archive as needed. Write `fresh-lockbox-plan.md`
+with the prospective source, disjointness checks against both prior scored
+lockboxes, and how you will freeze the revised judge, prompt and rubric before
+opening the new confirmation set. The old sets may be used for diagnostics.
+The independent plan and approval reviews must assess this protocol and
+resource envelope before any new measurement or spend.
+
 Follow WORKFLOW.md Step 6, including on an experiments-only follow-up. Use the current run’s budget and filter before materializing plans. Fold any cheap disproof experiment into the ordinary reviewed order. The hub calls `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" plan RUN` on actual plans and answers the critiques' open blocking findings as WORKFLOW.md's Review Ledger describes. Record the triage, objections and revision. Return to this step for a material revision, up to the round cap: when `plan` exits 5, continue with the revision it prints, first restoring any file edited since that round from the `methods` of `reviews/plan/<revision>.json`. A defect still open at the cap goes to the approver as an unresolved objection; the cap is never a reason to stop. With `status: methods_revision_requested` the approver asked for a revision: revise the plan to answer its findings (the approval ledger, `reviews/approval/ledger.json`) and call `plan RUN`, which starts the new review cycle the approver's request armed. Use `rethink-rationale.md` only for a supported theoretical conclusion, and stop before execution (`methods-stop.md`, `current_step: 9`) only when no feasible comparison can answer the question (WORKFLOW.md Step 6, item 5). Otherwise set `current_step: 6, status: challenge_complete`.
 
 ## Step 7: Prepare the decision
@@ -396,6 +406,9 @@ Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" approve-auto RUN`
 - **Exit 0**: record the approved revision, `criteria_approved: true`, `current_step: 8` and `fail_fast_agreement: true`.
 - **Exit 3** (a revision below the cap): answer each of the approver's open blocking findings with `methods_review.py respond RUN approval ...` and set `current_step: 5, status: methods_revision_requested` to revise the plan in Step 6.
 - **Exit 5** (the approver's last round still asks for revision): the experiments run on the revision it reviewed, as reviewed. If `approve-auto` ran no review because the plan changed after that round, first restore the plan files from the `methods` of `reviews/plan/<printed revision>.json` and run it again. Then record the revision, `criteria_approved: true`, `methods_admitted_at_cap: true`, `current_step: 8` and `fail_fast_agreement: true`; Step 11 reports the approver's open findings as limitations (`methods_review.py cap-findings RUN` lists them).
+  For a prospective amendment, require exit 0 to execute. On exit 5 write
+  `methods-stop.md` with the open scientific objections and proceed to the
+  retained-evidence audit at Step 10 without running the revised experiment.
 - **Exit 4** (a stated stop): write `methods-stop.md` giving the reason and set `current_step: 9, status: methods_declined`. The audit and report must distinguish design insufficiency from empirical evidence against the hypothesis.
 
 For an operational failure set `review_hold` to the reason and leave the step number unchanged. An approval for an earlier version or a parent run cannot admit execution.
@@ -549,6 +562,11 @@ dependency on the repaired prerequisite.
 ---
 
 ## Step 11: Compile Research Report
+
+If this is an amendment, use the archived original outcome and audit to show
+what changed. Report the freeze and disjointness checks for the new lockbox.
+Preserve the original result and distinguish diagnostic use of old data from
+the new prospective result.
 
 If Step 10 attempted a measurement repair, read the original and corrected
 records in `audit/measurement-repair/` and the audit disposition. Report any

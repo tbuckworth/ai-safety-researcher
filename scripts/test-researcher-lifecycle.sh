@@ -538,6 +538,29 @@ STATE
     fi
 }
 
+new_case amend-finished-run
+write_run 2026-01-28-amend 11 complete
+RUN="${OUT}/2026-01-28-amend"
+mkdir -p "${RUN}/experiments/exp-001" "${RUN}/audit" "${RUN}/reviews"
+printf '# Original plan\n' > "${RUN}/experiments/exp-001/plan.md"
+printf '## Verdict: INCONCLUSIVE\n' > "${RUN}/experiments/exp-001/results.md"
+printf 'exp-001 raw observations\n' > "${RUN}/experiments/exp-001/raw.jsonl"
+printf '# Original audit\n' > "${RUN}/audit/results-audit.md"
+printf '# Original draft\n' > "${RUN}/briefing.md"
+printf '{"outcome":"no-results","status":"complete"}\n' > "${RUN}/run-outcome.json"
+printf 'original delivery\n' > "${RUN}/.email-sent"
+printf '%s\n' '{"id":"judge-amendment","experiment":"exp-001","direction":"Amend the judge and keep the original criterion.","lockbox":"Draw a new confirmation set disjoint from both earlier scored sets. Freeze the judge before opening it."}' > "${CASE_DIR}/amendment.json"
+run_researcher RESEARCHER_RUN_DIR="$RUN" "RESEARCHER_AMENDMENT_FILE=${CASE_DIR}/amendment.json" \
+    RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true MOCK_LIMIT_AT_STEP=6
+assert_eq "$RC" 3 "amendment resumes the same run at design"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" 6 "design is the first step"
+HISTORY="${RUN}/superseded/amendment-judge-amendment"
+assert_grep 'INCONCLUSIVE' "${HISTORY}/experiments/exp-001/results.md"
+assert_grep 'raw observations' "${HISTORY}/experiments/exp-001/raw.jsonl"
+assert_grep 'Original audit' "${HISTORY}/audit/results-audit.md"
+assert_grep 'original delivery' "${HISTORY}/.email-sent"
+[ ! -e "${RUN}/experiments/exp-001/results.md" ] || fail "superseded result remains active"; ok
+
 # A stale approval returns to design once and then holds, before any real
 # experiment step, even if the planning hub repeatedly claims it is ready.
 new_case stale-methods

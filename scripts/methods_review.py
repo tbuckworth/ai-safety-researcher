@@ -43,6 +43,7 @@ import sys
 import tempfile
 import time
 
+from methods_amendment import REQUEST, current_amendment, history_for
 from researcher_files import digest, file_digest, write_json
 from researcher_lib import MEASUREMENT_REPAIR_DIR, RUN_CONFIG_FILE, log, read_frontmatter
 from review_ledger import DISPOSITIONS, RECEIPT_FINDING_KEYS, STAGES, Ledger, REVIEWS
@@ -158,6 +159,14 @@ def packet(run: Path, phase: str) -> Packet:
                 any(not re.fullmatch(r"exp-[A-Za-z0-9_-]+", item) for item in order)):
             raise ValueError("methods-order.json must name every current experiment directory exactly once in execution order")
         required.extend(f"experiments/{item}/plan.md" for item in order)
+        amendment = current_amendment(run)
+        if amendment:
+            experiment = amendment["experiment"]
+            plan = f"experiments/{experiment}/plan.md"
+            previous = history_for(run, amendment) / "plans" / experiment / "plan.md"
+            if experiment not in order or (run / plan).read_bytes() == previous.read_bytes():
+                raise ValueError("the amended prerequisite needs a revised plan")
+            required.extend([REQUEST, "fresh-lockbox-plan.md"])
         optional.extend(["literature/synthesis.md", "novelty-assessment.md", "challenge/kb-lessons.md"])
     if phase == "evidence":
         if not completed:
@@ -530,7 +539,8 @@ def run_action(action: str, run: Path, approved_revision: str | None, new_cycle:
         if phase == "plan":
             # Preserve the version Titus or the automatic approver could authorize.
             # Literature, wiki lessons and prior discussions are fingerprinted only.
-            bound = {"methods-order.json", "method-spec.md", "success-criteria.md", "prior/success-criteria.md"}
+            bound = {"methods-order.json", "method-spec.md", "success-criteria.md", "prior/success-criteria.md",
+                     REQUEST, "fresh-lockbox-plan.md"}
             record["methods"] = {name: text for name, text in p.documents.items()
                                  if name in bound or name.endswith("/plan.md")}
         if phase == "approval":
@@ -563,6 +573,9 @@ def run_action(action: str, run: Path, approved_revision: str | None, new_cycle:
     if phase == "plan":
         return 0
     if capped:
+        if action == "verify" and phase == "approval" and current_amendment(run):
+            log("A prospective amendment requires an affirmative methods approval.")
+            return ROUND_CAP_EXIT
         return 0 if action == "verify" else ROUND_CAP_EXIT
     return EXIT[decision]
 
@@ -702,6 +715,8 @@ def reopen_declined(run: Path) -> int:
         return stays("there is no methods-stop.md")
     if read_frontmatter(run / "state.md").get("mode") != "autonomous":
         return stays("the run is not autonomous")
+    if current_amendment(run):
+        return stays("the explicit methods amendment governs this run")
     started = sorted(d.name for d in (run / "experiments").glob("exp-*")
                      if (d / "started").exists() or (d / "results.md").exists())
     if started:

@@ -140,6 +140,7 @@ GH_STDERR_FILE="${LOG_DIR}/.gh-stderr.$$"
 # RESEARCHER_OWNER marks the runs it creates (owner: in state.md), and a run
 # with an owner is only ever resumed by that owner or through RESEARCHER_RUN_DIR.
 PIN_RUN_DIR="${RESEARCHER_RUN_DIR:-}"
+AMENDMENT_FILE="${RESEARCHER_AMENDMENT_FILE:-}"
 NO_RESUME="${RESEARCHER_NO_RESUME:-false}"
 RUN_OWNER="${RESEARCHER_OWNER:-}"
 case "$RUN_OWNER" in
@@ -188,6 +189,11 @@ RUN_SETTINGS_LIST=$(python3 "$LIB" run-settings)
 mapfile -t RUN_SETTINGS <<< "$RUN_SETTINGS_LIST"
 ALLOW_CONFIG_CHANGE="${RESEARCHER_ALLOW_CONFIG_CHANGE:-false}"
 ALLOW_BACKEND_SWITCH="${RESEARCHER_ALLOW_BACKEND_SWITCH:-false}"
+if [ -n "$AMENDMENT_FILE" ] && { [ -z "$PIN_RUN_DIR" ] || [ -n "$TOPIC" ] \
+        || [ -n "${RESEARCHER_ISSUE:-}" ] || is_true "$NO_RESUME"; }; then
+    log "ERROR: RESEARCHER_AMENDMENT_FILE requires an exact RESEARCHER_RUN_DIR and no new topic or issue." >&2
+    exit 2
+fi
 # The accepted changes, a JSON list, which write_run_config records.
 RUN_CONFIG_CHANGES="[]"
 IN_PROGRESS=""
@@ -410,6 +416,21 @@ elif [ -n "$TOPIC" ]; then
 else
     pick_issue
     create_run_dir
+fi
+if [ -n "$AMENDMENT_FILE" ] || [ -f "${RUN_DIR}/methods-amendment.json" ]; then
+    exec {AMENDMENT_LOCK}>>"${RUN_DIR}/.amendment-run.lock"
+    if ! flock -n "$AMENDMENT_LOCK"; then
+        log "ERROR: another launch is handling this methods amendment." >&2
+        exit 2
+    fi
+fi
+if [ -n "$AMENDMENT_FILE" ]; then
+    AMEND_HOLD=$(guard_hold)
+    if [ -n "$AMEND_HOLD" ] || ! AMEND_JOBS=$(outstanding_jobs) || [ -n "${AMEND_JOBS// /}" ]; then
+        log "ERROR: amendment deferred by the run guard or outstanding jobs." >&2
+        exit 2
+    fi
+    python3 "${SCRIPT_DIR}/methods_amendment.py" "$RUN_DIR" "$AMENDMENT_FILE" || exit 2
 fi
 write_run_config
 

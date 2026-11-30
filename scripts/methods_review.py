@@ -514,16 +514,16 @@ def run_action(action: str, run: Path, approved_revision: str | None, new_cycle:
     if phase == "approval":
         p, path = approval_target(run, p, approved_revision)
         rev = p.revision()
-    amendment = current_amendment(run) if phase == "approval" else None
-    if amendment and not path.is_file():
-        target = run / "experiments" / amendment["experiment"]
-        if (target / "started").exists() or (target / "results.md").exists():
-            raise ValueError("the amended prerequisite already started without prospective approval")
     else:
         # At the reader's cap, review receipts recorded since its last round leave the draft it read.
         rev, late = (reviewed_draft(run, p) if phase == "presentation" and not new_cycle
                      else (source_revision, []))
         path = receipt_path(run, phase, rev)
+    amendment = current_amendment(run) if phase == "approval" else None
+    if amendment and not path.is_file():
+        target = run / "experiments" / amendment["experiment"]
+        if (target / "started").exists() or (target / "results.md").exists():
+            raise ValueError("the amended prerequisite already started without prospective approval")
     if action == "approve-human" and (actor != "human" or approved_revision != rev):
         raise ValueError("explicit human approval must name the current reviewed revision in interactive mode")
     if action == "approve-auto" and actor != "auto":

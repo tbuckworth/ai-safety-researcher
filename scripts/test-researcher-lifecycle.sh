@@ -563,7 +563,7 @@ assert_grep 'original delivery' "${HISTORY}/.email-sent"
 [ ! -e "${RUN}/experiments/exp-001/results.md" ] || fail "superseded result remains active"; ok
 
 new_case amend-and-republish
-run_researcher RESEARCHER_OWNER=mock-owner MOCK_VERDICT=INCONCLUSIVE -- "Original judge study"
+run_researcher RESEARCHER_COMPUTE_BUDGET_USD=0 RESEARCHER_OWNER=mock-owner MOCK_VERDICT=INCONCLUSIVE -- "Original judge study"
 assert_eq "$RC" 4 "original experiment remains inconclusive"
 study_runs=("$OUT"/*/state.md)
 RUN=$(dirname "${study_runs[0]}")
@@ -571,9 +571,17 @@ published=$(cat "${RUN}/.repo_url")
 original_head=$(git -C "$RUN" rev-parse HEAD)
 printf 'original fixed data\n' > "${RUN}/experiments/exp-001/retained-preparation.jsonl"
 printf '%s\n' '{"id":"fresh-judge","experiment":"exp-001","direction":"Revise the judge while retaining the criterion.","lockbox":"Use a fresh disjoint set and freeze the judge before disclosure."}' > "${CASE_DIR}/amendment.json"
+# This historical run predates the ledger and had no paid experiment allowance.
+jq 'del(.spend_ledger) | .settings.RESEARCHER_COMPUTE_BUDGET_USD = null' "${RUN}/run-config.json" > "${CASE_DIR}/historical-config.json"
+mv "${CASE_DIR}/historical-config.json" "${RUN}/run-config.json"
+rm "${RUN}/experiment-spend.json"
 : > "${CASE_DIR}/steps.log"
-run_researcher "RESEARCHER_RUN_DIR=$RUN" "RESEARCHER_AMENDMENT_FILE=${CASE_DIR}/amendment.json" RESEARCHER_OWNER=mock-owner
+run_researcher "RESEARCHER_RUN_DIR=$RUN" "RESEARCHER_AMENDMENT_FILE=${CASE_DIR}/amendment.json" RESEARCHER_OWNER=mock-owner RESEARCHER_COMPUTE_BUDGET_USD=100
 assert_eq "$RC" 0 "prospective amendment completed and published"
+balance=$(python3 "${SCRIPT_DIR}/experiment_spend.py" "$RUN" status)
+assert_eq "$(jq -r '.remaining_usd' <<< "$balance")" 100 "owner-funded amended run starts with its full experimental allowance"
+assert_eq "$(jq -r '.settings.RESEARCHER_COMPUTE_BUDGET_USD' "${RUN}/superseded/amendment-fresh-judge/run-config.json")" null "archive retains original unfunded settings"
+assert_grep '100 US dollars' "${RUN}/state.md"
 assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "6 7 8 9 10 11" "only the amended workflow ran"
 assert_eq "$(cat "${RUN}/.repo_url")" "$published" "published branch retained"
 git -C "$RUN" merge-base --is-ancestor "$original_head" HEAD || fail "publication dropped the original branch history"

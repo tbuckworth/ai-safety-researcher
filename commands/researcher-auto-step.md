@@ -52,7 +52,7 @@ Parse it as: `<step-number> <run-directory-path>`
 
 - **Normal flow**: Set `current_step: N` → wrapper runs step N+1.
 - **Loop back**: Set `current_step` to the step BEFORE the target (e.g., to re-run Step 2, set `current_step: 1`).
-- **Skip experiments**: the rethink path and a stated stop set `current_step: 9`; the wrapper runs Step 10 (audit), which short-circuits when there is nothing to audit and advances to Step 11 (report). When a completed study is reopened, the amended prerequisite waits for affirmative methods approval.
+- **Skip experiments**: the rethink path and a stated stop set `current_step: 9`; the wrapper runs Step 10 (audit), which short-circuits when there is nothing to audit and advances to Step 11 (report).
 - **Audit remediation**: the Step 10 executor keeps `current_step: 10` and sets `status: audit_remediating` to request another audit round (the wrapper re-enters Step 10), or `status: audit_complete` to advance to Step 11.
 - **Terminal**: Set `status: complete` or `status: failed` → wrapper stops.
 
@@ -418,20 +418,17 @@ Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" approve-auto RUN`
   lists unchanged, previously approved comparisons, set `current_step: 8,
   status: methods_partially_approved` and execute only eligible work in Step 9.
   Otherwise set `current_step: 5, status: methods_revision_requested`.
-- **Exit 5** (the approver's last round still asks for revision). For a
-  prospective amendment, write `methods-stop.md` with the open scientific
-  objections and set `current_step: 9, status: methods_declined` for the
-  retained-evidence audit. An affirmative approval is required for execution.
-  For a run with `methods-dependencies.json`, run `eligible-experiments RUN`.
-  If any work is eligible, set `current_step: 8, status: methods_partial_at_cap`.
-  Otherwise set `current_step: 9, status: methods_declined` for the
-  retained-evidence audit. For ordinary whole-plan runs,
-  use the reviewed revision. If `approve-auto` ran no review
-  because the plan changed after that round, first restore the plan files from
-  the `methods` of `reviews/plan/<printed revision>.json` and run it again.
-  Record the revision, `criteria_approved: true`, `methods_admitted_at_cap: true`,
-  `current_step: 8` and `fail_fast_agreement: true`. Step 11 reports the open
-  findings as limitations (`methods_review.py cap-findings RUN` lists them).
+- **Exit 5** (the autonomous approval cap): proceed with the exact reviewed
+  revision in every study, including a prospective amendment. If the plan
+  changed after the last review, restore the saved methods from
+  `reviews/plan/<printed revision>.json`. Run `verify RUN` and ensure it returns
+  that revision. Record the revision, `criteria_approved: true`,
+  `methods_admitted_at_cap: true`, `current_step: 8` and `fail_fast_agreement: true`.
+  Carry the open findings from `cap-findings RUN` into the audit and report.
+  A final request for revision advances to Step 9. Resolve remaining
+  operational details within the reviewed design and budget, record what was
+  done and retain any unresolved limitation. Check each experiment's
+  prerequisites before launch.
 - **Exit 4** (a stated stop): write `methods-stop.md` giving the reason and set `current_step: 9, status: methods_declined`. The audit and report must distinguish design insufficiency from empirical evidence against the hypothesis.
 
 For an operational failure set `review_hold` to the reason and leave the step number unchanged. An approval from a parent run cannot admit execution.
@@ -497,9 +494,8 @@ If `state.md` contains `is_followup: true`:
    - Include results summary: which experiments passed, which failed, key metrics.
    - When scoped work was eligible and some comparisons remain disputed, retain
      every result. From `methods_partially_approved`, set `current_step: 5,
-     status: methods_revision_requested` for the deferred design. From
-     `methods_partial_at_cap`, set `current_step: 9, status: experiments_complete`
-     and audit the results already obtained. Preserve the ordinary fail-fast path.
+     status: methods_revision_requested` for the deferred design. At the review cap, audit completed work and record any
+     unmet prerequisites. Preserve the ordinary fail-fast path.
 
 ---
 

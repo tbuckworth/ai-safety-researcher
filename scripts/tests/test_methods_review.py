@@ -668,6 +668,38 @@ class ReviewTest(unittest.TestCase):
         self.assertNotIn("experiments ran", report["markdown"])
         self.assertIn("approval-1", report["ids"])
 
+    def test_scoped_cap_admits_the_reviewed_plan_with_its_dependencies_and_limitations(self):
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":["exp-f01"]}')
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="3", DECISION="revise", RECHECK="open")
+        self.invoke("plan")
+        for i in (1, 2):
+            self.invoke("approve-auto", code=3)
+            self.invoke("verify-experiment", "exp-f01", code=1)
+            self.revise_plan(f"Refine the second comparison after round {i}.")
+        revision = self.invoke("approve-auto", code=5)
+        self.assertEqual(self.invoke("verify"), revision)
+        self.assertEqual(self.invoke("eligible-experiments"), "exp-f01")
+        self.assertIn("approval-3", json.loads(self.invoke("cap-findings"))["ids"])
+        self.invoke("verify-experiment", "exp-f02", "--start", code=1)
+        self.invoke("verify-experiment", "exp-f01", "--start")
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
+        self.invoke("verify-experiment", "exp-f02", code=1)
+        self.write("experiments/exp-f01/preflight.md", "| method-fidelity | PASS | fixture |\n")
+        self.env.update(DECISION="approve")
+        self.invoke("evidence")
+        self.assertIn("Verified prospective dispatch for exp-f01", self.records()[-1]["prompt"])
+        self.assertIn("still asked for revision in its last round", self.records()[-1]["prompt"])
+        self.invoke("verify-experiment", "exp-f02")
+        self.write("experiments/exp-f02/plan.md", "This change has never been reviewed.")
+        self.invoke("verify-experiment", "exp-f02", "--start", code=1)
+
+        # Further methods review cannot invalidate the receipt that admitted an earlier launch.
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="4", RECHECK="resolved")
+        self.invoke("plan")
+        self.invoke("approve-auto")
+        self.invoke("evidence")
+        self.assertIn("Verified prospective dispatch for exp-f01", self.records()[-1]["prompt"])
+
     def test_a_stop_at_the_cap_still_stops(self):
         self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="1", DECISION="stop")
         self.invoke("plan")
@@ -881,13 +913,21 @@ class ReviewTest(unittest.TestCase):
         (target / "started").unlink()
         self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="1", DECISION="revise")
         self.invoke("approve-auto", code=5)
-        self.assertIn("Only affirmative approval authorizes amended execution.", self.records()[-1]["prompt"])
-        self.assertNotIn("the experiments run on this revision", self.records()[-1]["prompt"])
-        self.invoke("verify", code=5)
+        self.assertIn("the experiments run on this revision", self.records()[-1]["prompt"])
+        self.invoke("verify")
+        self.invoke("verify-experiment", "exp-f01", "--start")
+        self.invoke("verify-experiment", "exp-f02", code=1)
+        report = json.loads(self.invoke("cap-findings"))
+        self.assertIn("approval-1", report["ids"])
+        self.assertIn("The cap permits autonomous execution", report["markdown"])
         for verdict in ("PASS", "FAIL", "MIXED", "PARTIAL"):
             with self.subTest(verdict=verdict):
                 self.write("experiments/exp-f01/results.md", f"## Verdict: {verdict}\n")
                 self.invoke("evidence", code=1)
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
+        self.write("experiments/exp-f01/preflight.md", "| method-fidelity | PASS | fixture |\n")
+        self.invoke("verify-experiment", "exp-f02", code=1)
         self.write("experiments/exp-f01/lockbox-provenance.md", "Judge frozen before fresh confirmation disclosure.")
+        self.invoke("verify-experiment", "exp-f02")
         self.env["DECISION"] = "approve"
         self.invoke("evidence")

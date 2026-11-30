@@ -279,6 +279,26 @@ run_step() {
             fi
         fi
 
+        if [ "$step" = 8 ]; then
+            local approval_output approval_rc=0
+            approval_output=$(review_run finish-auto-review) || approval_rc=$?
+            if [ "$approval_rc" -eq 5 ]; then
+                # Write the checkpoint last. An interrupted write reuses the
+                # independent decision on retry without commissioning a round.
+                set_state_field approved_revision "${approval_output##*$'\n'}"
+                set_state_field methods_admitted_at_cap true
+                set_state_field criteria_approved true
+                set_state_field fail_fast_agreement true
+                set_status methods_admitted_at_cap
+                set_state_field current_step 8
+                log "The final automatic methods review requested revision. Proceeding to Step 9 with the reviewed design and its open findings."
+                return 0
+            elif [ "$approval_rc" -ne 0 ]; then
+                set_review_hold "Could not verify the final methods review. See the review error in the run log."
+                return 2
+            fi
+        fi
+
         # Check on every attempt, including a resumed or manually advanced run.
         if [ "$step" = 9 ] && ! review_run verify && ! review_run eligible-experiments; then
             if ! has_experiment_results && ! compgen -G "${RUN_DIR}/experiments/exp-*/started" >/dev/null \

@@ -237,13 +237,13 @@ case "$step" in
         case "$rc" in
             0) ;;
             5)
-                if [ -f "${run}/methods-dependencies.json" ]; then
-                    if python3 "$MOCK_REVIEW_HELPER" eligible-experiments "$run"; then
-                        echo "8 methods_partial_at_cap" > "${run}/.mock-state"
-                    else
-                        echo "9 methods_declined" > "${run}/.mock-state"
-                    fi
+                if [ "${MOCK_DECLINE_CAPPED_AMENDMENT:-false}" = true ]; then
+                    echo 'The review cap ended this amendment.' > "${run}/methods-stop.md"
+                    echo "9 methods_declined" > "${run}/.mock-state"
+                    exit 0
                 fi
+                python3 "$MOCK_REVIEW_HELPER" verify "$run"
+                echo "8 methods_admitted_at_cap" > "${run}/.mock-state"
                 ;;
             3)
                 # Answer the approver's open blocking findings and revise the plan in Step 6.
@@ -266,10 +266,12 @@ case "$step" in
         fi
         ;;
     9)
-        touch "${run}/experiments/exp-001/started"
         if [ -s "${run}/methods-amendment.json" ]; then
+            python3 "$MOCK_REVIEW_HELPER" verify-experiment "$run" exp-001 --start
             echo 'Frozen judge before opening fresh confirmation records unrelated to either scored set.' \
                 > "${run}/experiments/exp-001/lockbox-provenance.md"
+        else
+            touch "${run}/experiments/exp-001/started"
         fi
         ;;
     11)

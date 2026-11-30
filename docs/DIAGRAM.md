@@ -14,14 +14,14 @@ flowchart TD
     B --> A{8 Approve this revision?}
     T[Titus in interactive mode] --> A
     U[Separate reviewer in automatic mode] --> A
-    A -->|Revise| G{Previously approved work still eligible?}
+    A -->|Revise before the cap| G{Previously approved work still eligible?}
     G -->|Yes| E[9 Verify and dispatch eligible experiments]
     G -->|None eligible and rounds remain| M
-    G -->|None eligible at scoped approval cap| R[10 Results auditor and Codex evidence reviewer]
+    A -->|Revise at autonomous cap| E
     A -->|Stop| F[Write rationale and next steps]
     A -->|Approve| E
     E -->|Deferred methods and review rounds remain| M
-    E --> R
+    E --> R[10 Results auditor and Codex evidence reviewer]
     R -->|Approved repair| E
     R -->|Material change| M
     R --> P[11 Report and final reader]

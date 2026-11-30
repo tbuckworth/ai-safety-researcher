@@ -408,34 +408,42 @@ in the plan, method specification or a separate protocol.
 
 ### A run stopped at a review cap by a former rule
 
-Before 27 Nov 2026 the automatic approver allowed one design revision, and a
-second request for revision ended the proposal (`methods-stop.md`, status
-`methods_declined`, no experiments); and Step 11 held a draft at the final
-reader's round cap (`review_hold`, the run paused). A resume applies the current
-rule to such a run:
+A run that a former automatic approval rule stopped before any experiment
+started can resume at Step 8 on its last independently reviewed design.
 
-- **A stop from the one-revision limit.** When `methods-stop.md` exists, no
-  experiment has started, and the approver's last round asked for revision
-  rather than stopping, on the plan revision the critics reviewed last, the
-  runner calls `methods_review.py reopen-declined`. It moves `methods-stop.md`
-  and the deliverables written after it (`SUPERSEDED` in that script) into
-  `superseded/<time>/` with a README saying why, restores any reviewed plan
-  file edited since the approver's last round from that round's plan receipt,
-  and arms a new presentation cycle for the new draft and, below the cap, the
-  plan cycle the approver's request starts. The runner sets `status:
-  methods_reopened` (with `methods_reopened` naming the reason and the folder)
-  and resumes at Step 8, which takes the approver's last decision under the
-  current rule: it answers the findings and revises the plan, or, when the
-  approver has had its rounds, runs the experiments on the reviewed revision.
-  The later steps then run as usual. A stated stop (the approver's, or the
-  hub's after a later plan review), or a run with any experiment started,
-  keeps its `methods-stop.md`. If the check itself fails, the runner exits 1
-  and leaves the run as it was.
+- **An unfinished study.** An ordinary resume checks whether the old one-revision
+  limit caused its `methods-stop.md`. The last automatic decision must be
+  `revise` on the critics' last reviewed revision. Below the cap the runner
+  opens the next design cycle. At the cap it proceeds on the reviewed design
+  and carries the open findings into the report.
+- **A study already marked complete.** The owner can explicitly reopen the same
+  study from a checkout containing the fix. Supply the saved owner for an owned
+  run. Keep the original expense journal, allowance, login and spending guard,
+  including the remaining shared ceiling when the controller is metered.
+
+  ```sh
+  RESEARCHER_OWNER=study-owner RESEARCHER_RUN_DIR=/path/to/original-run \
+    RESEARCHER_REOPEN_CAPPED=true /path/to/updated/researcher/scripts/researcher-cron.sh
+  ```
+
+  For an amended study, use its existing amendment and experiment plans. The runner checks the old
+  no-results outcome, approval cap, final reader's record of the stop, subsequent
+  decisions, outstanding jobs and guard before it reopens the study. A changed or
+  independent stop, later human decision, evidence veto or started experiment
+  keeps the run closed. A normal pin keeps completed runs closed as well.
+
 - **A draft held at the final reader's cap.** When the run paused after Step 10
   (`audit_complete`) and the current draft is the one the reader's last round
   read with blocking findings open (review receipts recorded since aside), the
   runner marks Step 11 done and releases that draft with the findings listed,
   without running a step again.
+
+The runner keeps the previous state, report, delivery receipts and publication
+target under `superseded/approval-<revision>/`. It restores reviewed plan
+files from the plan receipt and records `status: methods_reopened` with Step 7
+complete. Step 8 reuses the saved approval receipt, and the next report goes
+back to the original published branch. The same command can retry an interrupted
+recovery. The former report's private mail files stay local.
 
 The runner logs which applies. On a Claude login the resume runs on the login
 the run saved, like any resume.

@@ -31,9 +31,9 @@ of it sees; a later round's new blocking finding must concern an input changed
 since the round that last reviewed it (the certified range). respond records the
 hub's answer to one finding. All completed design critiques are returned to the
 approver, including objections. Evidence objections are returned to the auditor
-for disposition. reopen-declined supersedes a methods-stop.md that only the
-automatic approver's former one-revision limit wrote, so that a resumed run
-re-enters approval (docs/AUTONOMOUS.md, Resuming a run).
+for disposition. reopen-declined restores the last reviewed design of an
+unstarted study stopped by a former automatic approval rule. See
+docs/AUTONOMOUS.md for the pinned, owner-checked recovery of a completed run.
 """
 from __future__ import annotations
 
@@ -51,10 +51,10 @@ import sys
 import tempfile
 import time
 
-from methods_amendment import REQUEST, current_amendment, history_for
-from researcher_files import digest, file_digest, write_json
+from methods_amendment import REPORT_FILES, REQUEST, current_amendment, history_for
+from researcher_files import atomic_write, digest, file_digest, write_json
 from researcher_lib import (MEASUREMENT_REPAIR_DIR, RUN_CONFIG_FILE, VALID_VERDICTS, log, parse_verdict,
-                            read_frontmatter, scan_experiments)
+                            read_frontmatter, replace_state_fields, scan_experiments)
 from review_ledger import DISPOSITIONS, RECEIPT_FINDING_KEYS, STAGES, Ledger, REVIEWS, comparison_scope
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,10 +82,6 @@ LAST_ROUND = {
 CAP_EXIT_STAGES = tuple(LAST_ROUND)
 # The drafts a final reader reads; any one of them makes a presentation packet.
 DRAFTS = ("briefing.md", "next-steps.md", "paper/paper.tex")
-# What a resumed run moves into superseded/<time>/ when reopen-declined supersedes
-# a methods-stop.md: the stop and the deliverables written after it.
-SUPERSEDED = ("methods-stop.md", "briefing.md", "next-steps.md", "review-figures.json", "paper",
-              "audit/results-audit.md")
 # The ledgers each stage's reviewers see: their own, and the one the stage builds on.
 CONTEXT_STAGES = {"plan": ("plan",), "approval": ("plan", "approval"),
                   "evidence": ("evidence",), "presentation": ("evidence", "presentation")}
@@ -1027,29 +1023,68 @@ def cap_findings(run: Path) -> int:
     return 0
 
 
+def completed_cap_stop(run: Path, history: Path, revision: str, approval_time: str) -> str | None:
+    """Identify the two superseded cap decisions in historical, model-free outcome notes."""
+    outcome_file = run / "run-outcome.json"
+    if not outcome_file.exists():
+        outcome_file = history / "run-outcome.json"  # A retry after the old report was moved.
+    if not outcome_file.is_file():
+        return "no saved outcome identifies the former approval cap"
+    outcome = json.loads(outcome_file.read_text())
+    if (outcome.get("status"), outcome.get("outcome")) != ("complete", "no-results"):
+        return "this is not a finished no-results study"
+    if outcome.get("publish_state") == "pushed" and not any(
+            path.is_file() and path.read_text().strip() for path in (run / ".repo_url", history / ".repo_url")):
+        return "the original published branch is missing"
+    old_rules = (f"The cap did not authorize the amended prerequisite on revision {revision}.",
+                 "Only individually eligible comparisons with prior affirmative approval could proceed.")
+    if not any(note.startswith("The automatic approver still asked to revise at its round cap ")
+               and note.endswith(old_rules) for note in outcome.get("reasons", [])):
+        return "the saved outcome does not identify a stop under a former approval cap rule"
+    reader = Ledger.load(run, "presentation")
+    if not reader.rounds:
+        return "the final reader did not record the stop it reviewed"
+    last = reader.rounds[-1]["revision"]
+    report = load_receipt(receipt_path(run, "presentation", last), last, ("presentation",))
+    stop = run / "methods-stop.md"
+    fingerprint = digest(stop.read_bytes()) if stop.is_file() else None
+    if report["inputs"].get("methods-stop.md") != fingerprint:
+        return "the study stop changed after the final reading"
+    if fingerprint:
+        # The automated outcome note can coexist with a separate hub stop.
+        # Recover only when the stop itself identifies the approval cap.
+        heading = stop.read_text().lstrip().partition("\n")[0].lower()
+        if not (re.search(r"\b(?:cap|limit)\b", heading) and re.search(r"\b(?:approv(?:al|er)|revision)\b", heading)):
+            return "the reviewed stop does not attribute the decision to the approval cap"
+    evidence = Ledger.load(run, "evidence")
+    if evidence.open_blocking() or (evidence.rounds and "stop" in evidence.rounds[-1]["decisions"].values()):
+        return "an independent evidence objection or stop still stands"
+    for path in (run / REVIEWS / "approval").glob("*.json"):
+        if path.name == "ledger.json":
+            continue
+        roles = [entry["role"] for entry in json.loads(path.read_text())["reviews"]]
+        if roles != ["human"]:
+            continue
+        saved = checked_approval(run, path.name.split(".")[0], "human", path)
+        if datetime.fromisoformat(saved["recorded_at"]) >= datetime.fromisoformat(approval_time):
+            return "a later human methods decision takes precedence"
+    return None
+
+
 def reopen_declined(run: Path) -> int:
-    """Supersede a methods-stop.md that only the automatic approver's former
-    one-revision limit wrote, for a resumed run: the approver's last round asked
-    for revision (it did not stop), on the revision the plan critics reviewed
-    last (no plan was revised and reviewed after it, as one is when the hub stops
-    a revised plan for want of a feasible comparison), and no experiment has
-    started. Restores the
-    plan files edited since that round from its plan receipt, moves the stop and
-    the deliverables written after it into superseded/<time>/ (kept as history,
-    never deleted), and arms a new presentation cycle for the new draft and, below
-    the round cap, the plan cycle the approver's request starts. Step 8 then
-    takes the approver's decision under the current rule. Prints, as JSON,
-    `reopened` and either `why` not or what it did; writes nothing when not."""
+    """Restore the last reviewed design of an unstarted study halted by a former approval rule."""
     def stays(why: str) -> int:
         print(json.dumps({"reopened": False, "why": why}))
         return 0
 
-    if not (run / "methods-stop.md").is_file():
+    state_file = run / "state.md"
+    state = read_frontmatter(state_file)
+    stop = run / "methods-stop.md"
+    if not stop.is_file() and not (state.get("status") == "complete" and (run / DEPENDENCIES).is_file()
+                                   and not state.get("methods_reopened")):
         return stays("there is no methods-stop.md")
-    if read_frontmatter(run / "state.md").get("mode") != "autonomous":
+    if state.get("mode") != "autonomous":
         return stays("the run is not autonomous")
-    if current_amendment(run):
-        return stays("the explicit methods amendment governs this run")
     started = sorted(d.name for d in (run / "experiments").glob("exp-*")
                      if (d / "started").exists() or (d / "results.md").exists())
     if started:
@@ -1062,11 +1097,29 @@ def reopen_declined(run: Path) -> int:
     if decided != ["revise"]:
         return stays(f"the approver's last round decided {', '.join(decided) or 'nothing'}, not revise")
     revision = last["revision"]
+    history = run / "superseded" / f"approval-{revision}"
+    if history.resolve() != history:
+        raise ValueError("the approval archive must be inside the run")
+    if (history / "methods-stop.md").exists():
+        return stays("the stop for this approval revision was already superseded")
     plan_rounds = Ledger.load(run, "plan").rounds
     if plan_rounds and plan_rounds[-1]["revision"] != revision:
         return stays(f"the plan was revised and reviewed again after approval round {last['round']}, so the stop "
                      "came after that revision, not from the approver's revision limit")
-    receipt = json.loads(receipt_path(run, "plan", revision).read_text())
+    config = settings(run)
+    rounds = approval.rounds_in_cycle()
+    original = history / "state.md"
+    before = read_frontmatter(original) if original.is_file() else state
+    if before.get("status") == "complete" or current_amendment(run):
+        if before.get("status") != "complete" or rounds < config.max_rounds:
+            return stays("the completed study did not stop at the automatic approval cap")
+        why = completed_cap_stop(run, history, revision, last["recorded_at"])
+        if why:
+            return stays(why)
+    recorded = checked_approval(run, revision, "auto", receipt_path(run, "approval", revision))
+    if recorded["reviews"][0]["decision"] != "revise":
+        return stays("the automatic approval receipt did not request revision")
+    receipt = load_receipt(receipt_path(run, "plan", revision), revision, ROLES)
     methods, reviewed = receipt["methods"], receipt["inputs"]
     current = packet(run, "plan").hashes
     differ = sorted(name for name in set(current) | set(reviewed) if current.get(name) != reviewed.get(name))
@@ -1074,12 +1127,21 @@ def reopen_declined(run: Path) -> int:
     if kept:
         return stays(f"inputs changed since approval round {last['round']} that its plan receipt does not keep "
                      f"({', '.join(kept)}), so the reviewed revision cannot be restored")
-    config = settings(run)
-    rounds = approval.rounds_in_cycle()
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    history = run / "superseded" / stamp
+    history.mkdir(parents=True, exist_ok=True)
+    for name in ("state.md", RUN_CONFIG_FILE, ".repo_url", ".publish_branch", "README.md"):
+        # The original publication and branch remain usable by the runner.
+        # Keep its README under a separate name from the archive's explanation.
+        snapshot = history / ("published-README.md" if name == "README.md" else name)
+        if (run / name).is_file() and not snapshot.exists():
+            atomic_write(snapshot, (run / name).read_bytes().decode("utf-8"))
     moved = []
-    for name in SUPERSEDED:
+    # Retain the stop until all other moves and the state transition have succeeded.
+    for name in (*REPORT_FILES, "audit/results-audit.md"):
+        if name == "methods-stop.md":
+            continue
+        if (history / name).exists():
+            moved.append(name)
+            continue
         if (run / name).exists():
             (history / name).parent.mkdir(parents=True, exist_ok=True)
             (run / name).rename(history / name)
@@ -1089,10 +1151,14 @@ def reopen_declined(run: Path) -> int:
         (run / name).write_text(methods[name], encoding="utf-8")
     if packet(run, "plan").revision() != revision:
         raise ValueError(f"restoring {', '.join(differ)} did not give back revision {revision}")
-    reason = (f"methods-stop.md came only from the automatic approver's former one-revision limit: its round "
+    reason = (f"the automatic approver asked for revision at its {config.max_rounds}-round cap"
+              if rounds >= config.max_rounds else
+              f"methods-stop.md came only from the automatic approver's former one-revision limit: its round "
               f"{last['round']} asked for revision, and approval now allows {config.max_rounds} rounds")
+    if stop.exists():
+        moved.append("methods-stop.md")
     (history / "README.md").write_text(
-        f"# Superseded on {stamp}\n\n{reason}. These files were written after that stop and are kept as "
+        f"# Superseded methods stop\n\n{reason}. These files were written after that stop and are kept as "
         f"history: {', '.join(moved)}. The resumed run re-entered Step 8 on revision {revision}"
         + (f"; restored from reviews/plan/{revision}.json: {', '.join(differ)}." if differ else ".") + "\n",
         encoding="utf-8")
@@ -1104,6 +1170,14 @@ def reopen_declined(run: Path) -> int:
     if presentation.rounds:
         presentation.arm_cycle(f"{reason}: the draft it led to is superseded, and a new draft follows")
         presentation.save()
+    replace_state_fields(state_file, {
+        "current_step": "7", "status": "methods_reopened", "audit_round": "0",
+        "methods_reopened": json.dumps(f"{reason}; superseded files in {history.relative_to(run)}"),
+        "methods_reopened_revision": revision,
+    }, {"audit_exit_reason", "review_hold", "timed_out", "final_outcome", "publish_state", "undelivered",
+        "release_status", "paper_compiled", "presentation_revision", "presentation_released_at_cap"})
+    if stop.exists():
+        stop.rename(history / "methods-stop.md")
     log(f"Reopened the methods decision: {reason}. Moved to {history.relative_to(run)}: {', '.join(moved)}"
         + (f"; restored {', '.join(differ)}" if differ else ""))
     print(json.dumps({"reopened": True, "revision": revision, "approval_rounds": rounds, "cap": config.max_rounds,

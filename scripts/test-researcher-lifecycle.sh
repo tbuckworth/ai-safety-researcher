@@ -965,6 +965,56 @@ assert_grep "Agent backend: claude; model: ${MOCK_LOGIN_MODEL} \(login gemini\)"
 assert_eq "$(field final_outcome "$RUN")" complete "outcome"
 assert_grep '^--subject \[Auto-Research\]' "${CASE_DIR}/email.log"
 
+# A completed scoped study from the former rule had no eligible comparison.
+# Preserve its exact prior publication branch, spend and delivered report when
+# its owner explicitly reopens it. All services, including publication, are local.
+new_case resume-completed-cap
+write_run 2026-01-28-completed-cap 11 complete
+RUN="${OUT}/2026-01-28-completed-cap"
+profile=$("${REPO_DIR}/scripts/config.sh" --compute-profile local)
+sed -i "2i compute_profile: \"$profile\"" "${RUN}/state.md"
+sed -i '2i owner: study-owner' "${RUN}/state.md"
+printf '{"exp-001":[]}\n' > "${RUN}/methods-dependencies.json"
+"${MOCK_BIN}/mock-methods" 6 "$RUN" >/dev/null
+review_rc=0
+RESEARCHER_MAX_REVIEW_ROUNDS=1 MOCK_APPROVER_DECISIONS=revise MOCK_APPROVER_COUNTER="${CASE_DIR}/approver-calls" \
+    python3 "$MOCK_REVIEW_HELPER" approve-auto "$RUN" || review_rc=$?
+assert_eq "$review_rc" 5 "saved decision requested revision at the cap"
+echo '# Prior report' > "${RUN}/briefing.md"
+echo '{"figures":[],"reason":"Text-only study."}' > "${RUN}/review-figures.json"
+python3 "$MOCK_REVIEW_HELPER" presentation "$RUN"
+printf '%s\n' '{"status":"complete","outcome":"no-results","reasons":["The automatic approver still asked to revise at its round cap (1 rounds); open blocking findings: approval-1 (open-review-findings.md). Only individually eligible comparisons with prior affirmative approval could proceed."]}' > "${RUN}/run-outcome.json"
+printf 'old private delivery\n' > "${RUN}/.email-sent"
+printf 'old private email\n' > "${RUN}/email-draft.html"
+printf '%s\n' '{"opening_usd":"1.50","operations":{"prior-preparation":{"max_usd":"2","actual_usd":"1"},"reserved-preparation":{"max_usd":"1","actual_usd":null}}}' > "${RUN}/experiment-spend.json"
+cp "${RUN}/experiment-spend.json" "${CASE_DIR}/previous-spend.json"
+make_bare_remote testorg/reopened-study README.md=prior
+target="${REMOTES}/testorg/reopened-study.git"
+original_head=$(git --git-dir="$target" rev-parse main)
+git --git-dir="$target" branch reviewed-study main
+published=https://github.com/testorg/reopened-study/tree/reviewed-study
+printf '%s\n' "$published" > "${RUN}/.repo_url"
+run_researcher RESEARCHER_OWNER=study-owner RESEARCHER_RUN_DIR="$RUN"
+assert_eq "$RC" 2 "a completed study is closed to an ordinary pin"
+run_researcher RESEARCHER_OWNER=other-owner RESEARCHER_RUN_DIR="$RUN" RESEARCHER_REOPEN_CAPPED=true
+assert_eq "$RC" 2 "another owner cannot reopen the study"
+run_researcher RESEARCHER_OWNER=study-owner RESEARCHER_RUN_DIR="$RUN" RESEARCHER_REOPEN_CAPPED=true \
+    RESEARCHER_MAX_REVIEW_ROUNDS=1 "RESEARCHER_GUARD_CMD=echo '!budget hold'"
+assert_eq "$RC" 2 "an active guard leaves the completed study closed"
+assert_eq "$(field status "$RUN")" complete "state preserved"
+run_researcher RESEARCHER_OWNER=study-owner RESEARCHER_RUN_DIR="$RUN" RESEARCHER_REOPEN_CAPPED=true RESEARCHER_MAX_REVIEW_ROUNDS=1
+assert_eq "$RC" 0 "the owner continued the previously published study"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "9 10 11" "the cached approval starts the remaining work without another writer"
+assert_eq "$(cat "${RUN}/.repo_url")" "$published" "the same branch is published"
+cmp "${CASE_DIR}/previous-spend.json" "${RUN}/experiment-spend.json" || fail "existing charges, opening balance or holds changed"; ok
+git --git-dir="$target" merge-base --is-ancestor "$original_head" reviewed-study || fail "lost publication history"; ok
+history="${RUN}/superseded/approval-$(field methods_reopened_revision "$RUN")"
+assert_grep 'old private delivery' "${history}/.email-sent"
+assert_grep 'old private email' "${history}/email-draft.html"
+git --git-dir="$target" ls-tree -r --name-only reviewed-study > "${CASE_DIR}/published-files"
+assert_no_grep 'superseded/approval-.*/(\.email-|email-)' "${CASE_DIR}/published-files"
+assert_grep '^experiments/exp-001/results.md$' "${CASE_DIR}/published-files"
+
 # A run whose Step 11 held its draft at the final reader's round cap, as the
 # former rule did: resumed, it releases that draft with the open findings
 # listed, without running a step again.

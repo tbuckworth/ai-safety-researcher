@@ -381,13 +381,24 @@ write_followup_context() {
 }
 
 pinned_run() {
-    local status mode
+    local status mode owner
     if [ ! -f "${PIN_RUN_DIR}/state.md" ]; then
         log "ERROR: RESEARCHER_RUN_DIR=${PIN_RUN_DIR} has no state.md." >&2
         return 1
     fi
     status=$(state_field "${PIN_RUN_DIR}/state.md" status)
     mode=$(state_field "${PIN_RUN_DIR}/state.md" mode)
+    if is_true "$REOPEN_CAPPED"; then
+        owner=$(state_field "${PIN_RUN_DIR}/state.md" owner)
+        if [ -n "$owner" ] && [ "$owner" != "$RUN_OWNER" ]; then
+            log "ERROR: cap recovery requires the run's saved owner ($owner)." >&2
+            return 1
+        fi
+        if [ "$status" = complete ] && [ "$mode" = autonomous ]; then
+            printf '%s\n' "${PIN_RUN_DIR%/}"
+            return 0
+        fi
+    fi
     if [ -n "${AMENDMENT_FILE:-}" ] && [ "$mode" = autonomous ]; then
         printf '%s\n' "${PIN_RUN_DIR%/}"
         return 0

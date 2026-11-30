@@ -278,7 +278,7 @@ When an autonomous run hands the decision to Titus and switches to interactive m
 ## Step 8: Record approval
 
 - **Interactive.** After Titus explicitly approves the revision presented in Step 7, run `approve-human RUN REVISION`. Recheck the receipt with `verify RUN`. A reply about a previous revision cannot approve the new one.
-- **Autonomous.** Run `approve-auto RUN`. The fresh approver may approve (exit 0), request a revision (3) or stop (4), in up to `RESEARCHER_MAX_REVIEW_ROUNDS` rounds, the cap of every review loop ([Review Ledger](#review-ledger)). On 3 answer the approver's blocking findings in the approval ledger and return to Step 6: the approver's request has already started the plan's next review cycle. When the approver still asks for revision in its last round, `approve-auto` exits 5. For ordinary runs, `verify RUN` admits that revision as reviewed. For an [explicit prospective amendment of a finished run](AUTONOMOUS.md#amending-a-finished-study), execution needs affirmative approval, so exit 5 goes to the retained-evidence audit. In either case, `cap-findings RUN` lists the approver's and plan critics' open blocking findings for the report's Limitations. A stop (4) ends this experiment proposal: record why in `methods-stop.md` and go to the no-experiments audit. If experiments already ran, preserve their scope and audit their evidence without further empirical work. Other nonzero exits are operational errors, which leave the run resumable and confer no approval.
+- **Autonomous.** Run `approve-auto RUN`. The fresh approver may approve (exit 0), request a revision (3) or stop (4), in up to `RESEARCHER_MAX_REVIEW_ROUNDS` rounds, the cap of every review loop ([Review Ledger](#review-ledger)). On 3 answer the approver's blocking findings in the approval ledger. Run any [eligible previously approved comparisons](#scoped-comparison-dispatch), then return deferred work to Step 6 in the cycle the approver's request started. When the approver still asks for revision in its last round, `approve-auto` exits 5. For ordinary whole-plan runs, `verify RUN` admits that revision as reviewed. With a dependency map, only previously approved work that passes the scoped checks can proceed. For an [explicit prospective amendment of a finished run](AUTONOMOUS.md#amending-a-finished-study), execution needs affirmative approval, so exit 5 goes to the retained-evidence audit. In either case, `cap-findings RUN` lists the approver's and plan critics' open blocking findings for the report's Limitations. A stop (4) ends this experiment proposal: record why in `methods-stop.md` and go to the no-experiments audit. If experiments already ran, preserve their scope and audit their evidence without further empirical work. Other nonzero exits are operational errors, which leave the run resumable and confer no approval.
 - Record the disposition, revision, `criteria_approved` and stopping agreement in state.md. Interactive mode carries out the decision already made in Step 7. Automatic mode adopts the reviewed stopping rules, which stop the experiments only on results (Step 9). A material change to criteria, inputs, controls, analysis, execution order or stopping rules needs another round of reviews and approval before the changed work runs; once the approver has had its rounds, the changed work does not run and the report says so. Record when prior outcomes were observed.
 
 ## Step 9: Execute Experiments
@@ -290,7 +290,7 @@ When an autonomous run hands the decision to Titus and switches to interactive m
 1. Execute experiments in **lambda order** (highest lambda first).
 
 2. For each experiment:
-   a. Verify the approved revision with `verify RUN`. Use the already reviewed `experiments/<id>/plan.md`; create an empty `experiments/<id>/started` marker immediately before dispatch. On a failed verification stop before the launch and return to Step 6.
+   a. Before each new dispatch run `verify-experiment RUN ID --start`. It checks the approval and records an exclusive start. Use the reviewed experiment plan. Continue with other eligible comparisons when one is deferred, and return deferred work to Step 6.
    b. Spawn `experiment` agent with:
       - Input: experiment plan + relevant literature + success criteria + `method-spec.md`
       - Output: `experiments/exp-NNN/preflight.md`, then `experiments/exp-NNN/results.md` with clear **PASS** or **FAIL** against predefined criteria, or **INCONCLUSIVE** when the pipeline could not answer the question
@@ -417,8 +417,10 @@ independent comparison. The comparison order and dependency map are shared
 review inputs.
 
 `methods_review.py eligible-experiments RUN` lists outstanding eligible
-comparisons. Check `methods_review.py verify-experiment RUN ID` immediately
-before starting each experiment. When the current revision is disputed, this
+comparisons. Run `methods_review.py verify-experiment RUN ID --start` immediately
+before dispatch. The scoped start record binds the comparison to its approved
+material and prerequisite evidence. The retained-evidence audit can verify
+that record after unrelated methods change. When the current revision is disputed, this
 requires a fresh review of that revision and a prior affirmative approval of
 the exact comparison and dependency plans. Shared inputs must be unchanged.
 Blocking findings cannot affect the comparison or a prerequisite. Every

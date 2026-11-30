@@ -4,6 +4,8 @@
 Usage:
   methods_review.py plan|presentation RUN [--new-cycle REASON]
   methods_review.py evidence|approve-auto|verify|verify-evidence|verify-presentation RUN
+  methods_review.py eligible-experiments RUN
+  methods_review.py verify-experiment RUN ID [--start]
   methods_review.py approve-human RUN REVISION
   methods_review.py respond RUN STAGE FINDING fixed|limit|declined NOTE
   methods_review.py cap-findings|reopen-declined RUN
@@ -19,8 +21,9 @@ exit at the cap (docs/WORKFLOW.md, Review Ledger): the experiments run on that
 revision, or the draft is released, with the open blocking findings reported
 (cap-findings lists them). A presentation packet that differs from the one read
 at the cap only in review receipts written since (inputs under reviews/) is that
-draft still. `verify` admits a capped original design (exit 0). An amended
-prerequisite requires affirmative approval before execution. Errors use
+draft still. `verify` admits ordinary capped designs (exit 0). An amended
+prerequisite requires affirmative approval. A dependency map enables
+per-comparison dispatch and requires earlier approval for scoped continuation. Errors use
 exit 1. Each stage keeps a review ledger (review_ledger.py) that every later round
 of it sees; a later round's new blocking finding must concern an input changed
 since the round that last reviewed it (the certified range). respond records the
@@ -210,6 +213,19 @@ def packet(run: Path, phase: str) -> Packet:
             else:
                 optional.append(provenance)
         optional.extend(str((d / "plan.md").relative_to(run)) for d in dirs)
+        for directory in completed:
+            marker = directory / "started"
+            if not marker.is_file() or not marker.stat().st_size:
+                continue
+            try:
+                approval_path = verified_dispatch(run, directory.name, marker)
+                summary = f"Verified prospective dispatch for {directory.name}."
+                optional.extend(str(path.relative_to(run)) for path in (marker, approval_path))
+            except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
+                summary = f"Scoped dispatch for {directory.name} could not be verified: {error}"
+            key = f"dispatch provenance: {directory.name}"
+            p.documents[key] = summary
+            p.hashes[key] = digest(summary.encode())
         # A missing or stale design precludes new execution. The same condition
         # is a finding for a retrospective audit of existing observations.
         try:
@@ -222,6 +238,9 @@ def packet(run: Path, phase: str) -> Packet:
                 if amendment:
                     provenance += (" The approval cap did not authorize the amended prerequisite. "
                                    "Treat its observations as retrospective.")
+                elif DEPENDENCIES in plan.documents:
+                    provenance += (" The cap did not approve this whole plan. "
+                                   "Use each comparison's verified dispatch record.")
                 else:
                     provenance += (" The automatic approver still asked for revision in its last round (the round cap), "
                                    "so the experiments ran on this revision as reviewed, its open blocking approval "
@@ -530,7 +549,79 @@ def checked_approval(run: Path, revision: str, actor: str, path: Path) -> dict:
     return saved
 
 
-def eligible_comparisons(run: Path, plan: Packet) -> list[str]:
+def was_prospective(approval: dict, name: str, order: list[str]) -> bool:
+    earlier = approval.get("results_already_present")
+    return (isinstance(earlier, list) and all(item in order for item in earlier)
+            and len(set(earlier)) == len(earlier) and name not in earlier)
+
+
+def scoped_inputs(inputs: dict, graph: dict, name: str) -> tuple[set[str], dict]:
+    closure = {name}
+    pending = [name]
+    while pending:
+        for prerequisite in graph[pending.pop()]:
+            if prerequisite not in closure:
+                closure.add(prerequisite)
+                pending.append(prerequisite)
+    excluded = {f"experiments/{item}/plan.md" for item in set(graph) - closure}
+    return closure, {key: value for key, value in inputs.items() if key not in excluded}
+
+
+def prerequisite_hashes(run: Path, names: set[str]) -> dict:
+    return {str(path.relative_to(run)): digest(path.read_bytes())
+            for name in sorted(names) for file in ("results.md", "preflight.md")
+            for path in (run / "experiments" / name / file,)}
+
+
+def mark_started(directory: Path, record: dict | None = None) -> None:
+    if (directory / "results.md").exists():
+        raise ValueError(f"{directory.name} already has results")
+    with (directory / "started").open("x") as marker:
+        if record is not None:
+            marker.write(json.dumps(record, sort_keys=True) + "\n")
+            marker.flush()
+            os.fsync(marker.fileno())
+
+
+def record_dispatch(run: Path, plan: Packet, name: str, approval_path: Path) -> None:
+    order = json.loads(plan.documents["methods-order.json"])
+    graph = dependency_map(plan.documents[DEPENDENCIES], order)
+    current, _ = approval_target(run, plan)
+    closure, inputs = scoped_inputs(current.hashes, graph, name)
+    mark_started(run / "experiments" / name, {
+        "comparison": name, "reviewed_revision": current.revision(),
+        "approval_file": approval_path.name, "inputs": inputs,
+        "prerequisites": prerequisite_hashes(run, closure - {name}),
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    })
+
+
+def verified_dispatch(run: Path, name: str, marker: Path) -> Path:
+    record = json.loads(marker.read_text())
+    filename = record["approval_file"]
+    revision = record["reviewed_revision"]
+    if (record["comparison"] != name or not re.fullmatch(r"[0-9a-f]{64}", revision)
+            or not re.fullmatch(r"[0-9a-f]{64}(?:\.human)?\.json", filename)):
+        raise ValueError("invalid scoped dispatch identity")
+    reviewed = load_receipt(receipt_path(run, "plan", revision), revision, ROLES)
+    order = json.loads(reviewed["methods"]["methods-order.json"])
+    graph = dependency_map(reviewed["methods"][DEPENDENCIES], order)
+    closure, reviewed_inputs = scoped_inputs(reviewed["inputs"], graph, name)
+    approval_path = run / REVIEWS / "approval" / filename
+    actor = json.loads(approval_path.read_text())["reviews"][0]["role"]
+    if actor not in {"auto", "human"}:
+        raise ValueError("invalid scoped approval actor")
+    approved = checked_approval(run, filename.split(".", 1)[0], actor, approval_path)
+    _, approved_inputs = scoped_inputs(approved["inputs"], graph, name)
+    if (approved["reviews"][0]["decision"] != "approve" or not was_prospective(approved, name, order)
+            or datetime.fromisoformat(approved["recorded_at"]) > datetime.fromisoformat(record["started_at"])
+            or record["inputs"] != reviewed_inputs or reviewed_inputs != approved_inputs
+            or record["prerequisites"] != prerequisite_hashes(run, closure - {name})):
+        raise ValueError("scoped dispatch does not match its approved inputs or current prerequisite evidence")
+    return approval_path
+
+
+def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
     """Decide which comparisons the current evidence allows the hub to dispatch."""
     order = json.loads(plan.documents["methods-order.json"])
     graph = dependency_map(plan.documents[DEPENDENCIES], order)
@@ -538,7 +629,7 @@ def eligible_comparisons(run: Path, plan: Packet) -> list[str]:
     if (run / "methods-stop.md").exists() or any(
         "stop" in ledger.rounds[-1]["decisions"].values() for ledger in ledgers.values() if ledger.rounds
     ):
-        return []
+        return {}
     actor = "human" if json.loads(plan.documents["study"])["mode"] == "interactive" else "auto"
     current, path = approval_target(run, plan)
     current_revision = current.revision()
@@ -553,20 +644,20 @@ def eligible_comparisons(run: Path, plan: Packet) -> list[str]:
         if closure[name] - {name} <= passed:
             ready.append(name)
     if approval and approval["reviews"][0]["decision"] == "approve":
-        return ready
+        return {name: path for name in ready if was_prospective(approval, name, order)}
     if approval and approval["reviews"][0]["decision"] != "revise":
-        return []
+        return {}
     if current_amendment(run) or not ledgers["plan"].rounds or ledgers["plan"].rounds[-1]["revision"] != current_revision:
-        return []
+        return {}
     load_receipt(receipt_path(run, "plan", current_revision), current_revision, ROLES)
     if actor == "auto" and (not approval or not ledgers["approval"].rounds
                             or ledgers["approval"].rounds[-1]["revision"] != current_revision):
-        return []
+        return {}
 
     findings = [finding for ledger in ledgers.values() for finding in ledger.open_blocking()]
     scopes = [set(comparison_scope(finding)) for finding in findings]
     if not scopes or any(not scope <= set(order) for scope in scopes):
-        return []
+        return {}
     disputed = set().union(*scopes)
 
     approvals = []
@@ -581,20 +672,21 @@ def eligible_comparisons(run: Path, plan: Packet) -> list[str]:
             continue
         prior = checked_approval(run, revision, actor, candidate_path)
         if prior["reviews"][0]["decision"] == "approve":
-            approvals.append(prior)
+            approvals.append((prior, candidate_path))
     if not approvals:
-        return []
-    prior_inputs = max(approvals, key=lambda record: record["recorded_at"])["inputs"]
+        return {}
+    prior, prior_path = max(approvals, key=lambda entry: entry[0]["recorded_at"])
+    prior_inputs = prior["inputs"]
     comparison_files = {f"experiments/{name}/plan.md" for name in order}
     all_inputs = set(prior_inputs) | set(current.hashes)
     changed = {name for name in all_inputs if prior_inputs.get(name) != current.hashes.get(name)}
     if changed - comparison_files:
-        return []
-    return [name for name in ready if not disputed & closure[name]
-            and not changed & {f"experiments/{dep}/plan.md" for dep in closure[name]}]
+        return {}
+    return {name: prior_path for name in ready if was_prospective(prior, name, order) and not disputed & closure[name]
+            and not changed & {f"experiments/{dep}/plan.md" for dep in closure[name]}}
 
 
-def check_comparisons(run: Path, experiment: str | None) -> int:
+def check_comparisons(run: Path, experiment: str | None, start: bool) -> int:
     plan = packet(run, "plan")
     order = json.loads(plan.documents["methods-order.json"])
     if experiment is not None and experiment not in order:
@@ -602,7 +694,10 @@ def check_comparisons(run: Path, experiment: str | None) -> int:
     if DEPENDENCIES not in plan.documents:
         if experiment is None:
             raise ValueError(f"partial execution needs {DEPENDENCIES}")
-        return run_action("verify", run, None, None)
+        rc = run_action("verify", run, None, None)
+        if rc == 0 and start:
+            mark_started(run / "experiments" / experiment)
+        return rc
     eligible = eligible_comparisons(run, plan)
     if experiment is None:
         pending = [name for name in eligible if not (run / "experiments" / name / "results.md").is_file()]
@@ -612,6 +707,8 @@ def check_comparisons(run: Path, experiment: str | None) -> int:
     elif experiment not in eligible:
         raise ValueError(f"comparison {experiment} is not eligible for dispatch")
     else:
+        if start:
+            record_dispatch(run, plan, experiment, eligible[experiment])
         print(experiment)
     return 0
 
@@ -948,6 +1045,7 @@ def main() -> int:
     comparison = actions.add_parser("verify-experiment")
     comparison.add_argument("run", type=Path)
     comparison.add_argument("experiment")
+    comparison.add_argument("--start", action="store_true")
     human = actions.add_parser("approve-human")
     human.add_argument("run", type=Path)
     human.add_argument("revision")
@@ -969,7 +1067,7 @@ def main() -> int:
         with (run / ".methods-review.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if args.action in {"eligible-experiments", "verify-experiment"}:
-                return check_comparisons(run, getattr(args, "experiment", None))
+                return check_comparisons(run, getattr(args, "experiment", None), getattr(args, "start", False))
             if args.action == "respond":
                 return respond(run, args.stage, args.finding, args.disposition, args.note)
             if args.action == "cap-findings":

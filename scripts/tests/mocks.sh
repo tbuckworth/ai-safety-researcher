@@ -235,7 +235,16 @@ case "$step" in
             rc=4  # the former rule: a second request for revision ended the proposal
         fi
         case "$rc" in
-            0|5) ;;  # approved, or the approval round cap: the experiments run on this revision
+            0) ;;
+            5)
+                if [ -f "${run}/methods-dependencies.json" ]; then
+                    if python3 "$MOCK_REVIEW_HELPER" eligible-experiments "$run"; then
+                        echo "8 methods_partial_at_cap" > "${run}/.mock-state"
+                    else
+                        echo "9 methods_declined" > "${run}/.mock-state"
+                    fi
+                fi
+                ;;
             3)
                 # Answer the approver's open blocking findings and revise the plan in Step 6.
                 for id in $(jq -r '.findings[] | select(.events[-1].by == "reviewer" and .events[-1].status == "open"

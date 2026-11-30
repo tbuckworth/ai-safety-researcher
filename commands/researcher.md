@@ -185,7 +185,7 @@ For an explicit approval of that revision, run `python3 "${CLAUDE_PLUGIN_ROOT}/s
 ## Step 9: Execute Experiments
 
 1. For each experiment in lambda order:
-   a. Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" verify-experiment RUN ID` immediately before each launch, including on resume. Use the approved file in the order in `methods-order.json` and mark `experiments/<id>/started` only after it succeeds. Record deferred comparisons and continue with eligible ones. Return deferred design changes to Step 6.
+   a. Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" verify-experiment RUN ID --start` immediately before each launch. It checks eligibility and records the start. Recover the existing job when a start is already recorded. Record deferred comparisons and continue with eligible ones. Return deferred design changes to Step 6.
    b. **Spawn experiment agent**:
       ```
       Task(subagent_type="researcher:experiment", prompt="""
@@ -212,6 +212,9 @@ For an explicit approval of that revision, run `python3 "${CLAUDE_PLUGIN_ROOT}/s
 3. **On PASS**:
    - If possible, spawn next experiment AND a report-section writer in parallel.
    - Continue in lambda order.
+
+For retained-data audits of a disputed plan, distinguish a comparison's
+verified prospective dispatch from observations without prospective approval.
 
 4. Update `state.md` after each experiment.
 

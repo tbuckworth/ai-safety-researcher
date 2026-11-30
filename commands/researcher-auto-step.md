@@ -424,7 +424,8 @@ Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" approve-auto RUN`
   retained-evidence audit. An affirmative approval is required for execution.
   For a run with `methods-dependencies.json`, run `eligible-experiments RUN`.
   If any work is eligible, set `current_step: 8, status: methods_partial_at_cap`.
-  Otherwise go to the retained-evidence audit. For ordinary whole-plan runs,
+  Otherwise set `current_step: 9, status: methods_declined` for the
+  retained-evidence audit. For ordinary whole-plan runs,
   use the reviewed revision. If `approve-auto` ran no review
   because the plan changed after that round, first restore the plan files from
   the `methods` of `reviews/plan/<printed revision>.json` and run it again.
@@ -461,7 +462,7 @@ If `state.md` contains `is_followup: true`:
    accepted measurement repair, use its re-audited verdict for the prerequisite
    and continue with the remaining approved experiment IDs in the original order.
    Each new launch still requires the current approval and remaining budget.
-   a. Before each launch run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" verify-experiment RUN ID` and mark `experiments/<id>/started` only after it succeeds. Record and skip deferred comparisons. Recheck eligibility after each result so cleared prerequisites can admit dependent work. A material change returns to Steps 6–8.
+   a. Before each launch run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" verify-experiment RUN ID --start`. This checks eligibility and writes the exclusive launch record. Record and skip deferred comparisons. Recheck eligibility after each result so cleared prerequisites can admit dependent work. A material change returns to Steps 6–8.
    b. **Spawn experiment agent**:
       ```
       Task(subagent_type="researcher:experiment", prompt="""
@@ -510,7 +511,7 @@ An independent **results-auditor** red-teams the experiment outputs before write
 
 1. **Zero completed experiments** (including a proposal declined before execution): there is nothing to audit. Write a minimal `<run-dir>/audit/results-audit.md` (disposition `NO-EXPERIMENTS`). Then write state.md atomically with `current_step: 10, status: audit_complete, audit_exit_reason: no-experiments-to-audit`. Stop. (The wrapper advances to Step 11.)
 
-2. **Prospective methods approval cannot be verified.** If the runtime header specifies retained data only, or `verify RUN` fails when invoking this step directly, commission both reviews below on retained artifacts. Ask the results-auditor to read existing records only. Do not run or rerun experiments, submit jobs, generate new empirical evidence, or edit the retained experiment artifacts. Label the audit retrospective in `audit/results-audit.md`, identify the missing or stale prospective approval, and qualify or withhold claims the retained records cannot establish. After reconciling the two reviews, record `current_step: 10, status: audit_complete, audit_round: <n>, audit_exit_reason: unverified-prospective-methods` atomically and proceed to the report.
+2. **Whole-plan methods approval cannot be verified.** If the runtime header specifies retained data only, or `verify RUN` fails when invoking this step directly, commission both reviews below on retained artifacts. Ask the results-auditor to read existing records only. Do not run or rerun experiments, submit jobs, generate new empirical evidence, or edit the retained experiment artifacts. In `audit/results-audit.md`, distinguish comparisons with verified prospective dispatch receipts from observations that can only be audited retrospectively. Qualify or withhold claims the records cannot establish. After reconciling the two reviews, record `current_step: 10, status: audit_complete, audit_round: <n>, audit_exit_reason: unverified-prospective-methods` atomically and proceed to the report.
 
 3. **`status: experiments_done_with_failure` with verified methods** (a fail-fast stop): complete the
    read-only active audit and independent evidence review before any repair.

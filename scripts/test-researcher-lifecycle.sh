@@ -322,8 +322,8 @@ if [ "$step" = 11 ]; then
         > "${run_dir}/next-steps.md"
 fi
 if [ "$step" = 9 ] && [ "${MOCK_SCOPED_DISPATCH:-false}" = true ]; then
-    python3 "$MOCK_REVIEW_HELPER" verify-experiment "$run_dir" exp-001
-    if python3 "$MOCK_REVIEW_HELPER" verify-experiment "$run_dir" exp-002; then
+    python3 "$MOCK_REVIEW_HELPER" verify-experiment "$run_dir" exp-001 --start
+    if python3 "$MOCK_REVIEW_HELPER" verify-experiment "$run_dir" exp-002 --start; then
         echo "The disputed comparison was incorrectly cleared." >&2
         exit 65
     fi
@@ -621,14 +621,14 @@ python3 "$MOCK_REVIEW_HELPER" plan "$RUN"
 python3 "$MOCK_REVIEW_HELPER" approve-auto "$RUN"
 printf 'Revised downstream comparison.\n' > "${RUN}/experiments/exp-002/plan.md"
 python3 "$MOCK_REVIEW_HELPER" plan "$RUN"
-approval_rc=0
-MOCK_APPROVER_COUNTER="${CASE_DIR}/approver-calls" MOCK_APPROVER_DECISIONS=revise MOCK_COMPARISONS=exp-002 \
-    python3 "$MOCK_REVIEW_HELPER" approve-auto "$RUN" || approval_rc=$?
-assert_eq "$approval_rc" 5 "the downstream comparison is disputed at the cap"
-run_researcher MOCK_SCOPED_DISPATCH=true RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Ignored topic"
+sed -i -e 's/^current_step: 8$/current_step: 7/' -e 's/^status:.*/status: experiments_planned/' "${RUN}/state.md"
+run_researcher MOCK_APPROVER_DECISIONS=revise MOCK_COMPARISONS=exp-002 MOCK_SCOPED_DISPATCH=true \
+    RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Ignored topic"
 assert_eq "$RC" 0 "the runner dispatched already-approved independent work"
-assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "9 10 11" "the stale whole-plan receipt did not block independent work"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "8 9 10 11" "the scoped approval and dispatch ran"
+assert_grep 'status: methods_partial_at_cap' "${CASE_DIR}/stdout.log"
 assert_grep 'PASS' "${RUN}/experiments/exp-001/results.md"
+assert_eq "$(jq -r '.comparison' "${RUN}/experiments/exp-001/started")" exp-001 "the dispatch recorded its exact comparison"
 [ ! -e "${RUN}/experiments/exp-002/started" ] || fail "the disputed comparison was launched"; ok
 
 # A stale approval returns to design once and then holds, before any real

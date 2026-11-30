@@ -52,7 +52,7 @@ output/<run-id>/
 ├── rethink-rationale.md        # Why the approach does not hold, after RETHINK or UNSALVAGEABLE (autonomous)
 ├── methods-stop.md             # Why a stated stop ended the proposal before execution
 ├── open-review-findings.md     # Blocking review findings the run went past at a round cap (autonomous)
-├── superseded/<time>/          # A former rule's stop and what followed it, kept when a resume supersedes it (autonomous)
+├── superseded/                 # Earlier reports and decisions, filed by amendment ID or approval revision
 ├── experiments/
 │   ├── exp-001/
 │   │   ├── plan.md

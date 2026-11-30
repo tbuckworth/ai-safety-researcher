@@ -58,9 +58,8 @@ Claude's marketplace entry supplies the Git URL. Codex's local catalogue
 uses a symlink to a clean snapshot of that revision under the user's data
 directory. The updater also fast-forwards the clean `main` checkout used by
 scheduled runs on the configured desktop when it is idle. It leaves other
-working copies alone. `RESEARCHER_CLAUDE_MARKETPLACE` and
-`RESEARCHER_CODEX_MARKETPLACE` select the catalogues in `config/researcher.env`.
-`RESEARCHER_HOST_ALIASES` and `RESEARCHER_RUNNER_DIR` identify the desktop checkout.
+working copies alone. The [configuration reference](docs/AUTONOMOUS.md#configuration)
+lists the settings for the marketplaces and the scheduled checkout.
 
 For other installations, publish this repository through your client's plugin
 marketplace. The client manifests are `.claude-plugin/plugin.json` and

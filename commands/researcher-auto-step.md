@@ -410,7 +410,7 @@ Prepare the short methods decision from WORKFLOW.md Step 7 for the independent a
 
 ## Step 8: Obtain independent approval
 
-Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" approve-auto RUN`. Use only the recorded decision. The approver has up to the round cap of rounds (WORKFLOW.md Step 8); the helper counts them. With `status: methods_reopened` the runner has superseded a stop that a former one-revision rule wrote (`methods_reopened` says where it moved it): decide again under this rule as below.
+Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" approve-auto RUN`. Use only the recorded decision. The approver has up to the round cap of rounds (WORKFLOW.md Step 8); the helper counts them. For a reopened study, `methods_reopened` in `state.md` identifies the archive of the earlier stop. Apply the same rules to the restored revision.
 
 - **Exit 0**: record the approved revision, `criteria_approved: true`, `current_step: 8` and `fail_fast_agreement: true`.
 - **Exit 3** (a revision below the cap): answer each open blocking finding with

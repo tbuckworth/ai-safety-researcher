@@ -103,6 +103,7 @@ and `scripts/kb-init.sh` exit 1, as on their other errors.
 | `RESEARCHER_CODE_SEARCH_DIR` | Local code a step may search, read-only |
 | `RESEARCHER_RUNNER_DIR` | The checkout of this repository that runs autonomous runs; `/researcher-continue` launches its `scripts/researcher-cron.sh` |
 | `RESEARCHER_CLAUDE_BIN` / `RESEARCHER_CODEX_BIN` | The agent CLIs |
+| `RESEARCHER_CLAUDE_MARKETPLACE` / `RESEARCHER_CODEX_MARKETPLACE` | Names of the registered Claude and Codex marketplaces used by [researcher-update](../README.md#installation) |
 | `RESEARCHER_BACKEND`, the models and the Codex execution controls | See [Agent Backend and Models](#agent-backend-and-models) |
 | `RESEARCHER_COMPUTE_PROFILE` / `RESEARCHER_COMPUTE_BUDGET_USD` | See [Compute Profile](#compute-profile-hardware-agnostic) |
 | `RESEARCHER_MAX_EXPERIMENTS` | Most experiments in a run |
@@ -235,8 +236,9 @@ and Codex has no equivalent.
 | `RESEARCHER_STEP_ATTEMPTS` | Attempts at a step that ends without advancing (default 3), after which the run is marked `failed` |
 | `RESEARCHER_RETRY_DELAY_SECONDS` | Delay between provider retries |
 | `RESEARCHER_JOB_WAIT_CMD` | A run setting (see [Resuming a run](#resuming-a-run)): a command printing outstanding external job ids for the run (`{run_id}` substituted). It exits 0 with its answer (no output: no jobs); a non-zero exit is an error, logged with its stderr, and the answer is unknown. While it prints anything or cannot answer, a non-advancing step waits instead of spending an attempt. Set automatically by the `mats` profile |
-| `RESEARCHER_RUN_DIR` | Resume exactly this run directory. A finished run requires an explicit [methods amendment](#amending-a-finished-study). |
+| `RESEARCHER_RUN_DIR` | Resume exactly this run directory. To reopen a finished run, supply a [methods amendment](#amending-a-finished-study) or request [recovery from a former approval cap](#a-run-stopped-at-a-review-cap-by-a-former-rule). |
 | `RESEARCHER_AMENDMENT_FILE` | Operator request to restart design in a pinned, finished autonomous run with outcome `no-results`. |
+| `RESEARCHER_REOPEN_CAPPED=true` | Reopen a pinned, finished study on the same reviewed plan when the [former cap rule](#a-run-stopped-at-a-review-cap-by-a-former-rule) stopped it before execution. |
 | `RESEARCHER_NO_RESUME=true` | Start fresh (with `RESEARCHER_ISSUE` or the queue) without resuming any unfinished run |
 | `RESEARCHER_OWNER` | Mark the runs this caller creates (`owner:` in `state.md`, kept through every step). A run with an owner is resumed only by a caller with the same `RESEARCHER_OWNER` or through `RESEARCHER_RUN_DIR`, never by a plain cron run. agent-board's spare launcher sets `agent-spare` |
 | `RESEARCHER_ALLOW_CONFIG_CHANGE=true` | Let a resume set a run setting to a value other than the one the run saved (the run's owner may without it); see [Resuming a run](#resuming-a-run) |

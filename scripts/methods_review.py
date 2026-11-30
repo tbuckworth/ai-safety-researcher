@@ -679,7 +679,7 @@ def passed_prerequisites(run: Path) -> set[str]:
 
 
 def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
-    """Map ready comparisons to their authorizing review receipts."""
+    """Read the run's review receipts, ledgers and prerequisite results to map each ready comparison to its receipt."""
     order = json.loads(plan.documents["methods-order.json"])
     graph = dependency_map(plan.documents[DEPENDENCIES], order)
     ledgers = {stage: Ledger.load(run, stage) for stage in ("plan", "approval", "evidence")}
@@ -781,7 +781,11 @@ def require_running_study(run: Path) -> None:
 
 
 def finish_auto_review(run: Path) -> int:
-    """Let the runner carry an exact final automatic REVISE into Step 9."""
+    """Read the approval ledger and verify the reviewed design before Step 9.
+
+    Reuse the final receipt or call the automatic reviewer and record its decision.
+    Return ROUND_CAP_EXIT when the final revision request admits the current plan.
+    """
     if read_frontmatter(run / "state.md").get("mode") != "autonomous" or (run / "methods-stop.md").exists():
         return 0
     ledger = Ledger.load(run, "approval")
@@ -1024,7 +1028,10 @@ def cap_findings(run: Path) -> int:
 
 
 def completed_cap_stop(run: Path, history: Path, revision: str, approval_time: str) -> str | None:
-    """Identify the two superseded cap decisions in historical, model-free outcome notes."""
+    """Read the saved outcome, final report receipt and later decisions.
+
+    Return a reason to keep the study closed, or None for a documented cap stop.
+    """
     outcome_file = run / "run-outcome.json"
     if not outcome_file.exists():
         outcome_file = history / "run-outcome.json"  # A retry after the old report was moved.
@@ -1072,7 +1079,11 @@ def completed_cap_stop(run: Path, history: Path, revision: str, approval_time: s
 
 
 def reopen_declined(run: Path) -> int:
-    """Restore the last reviewed design of an unstarted study halted by a former approval rule."""
+    """Reopen an unstarted study halted by a former approval rule.
+
+    Archive its stop and report, restore the reviewed methods, update the ledgers
+    and state for Step 8, and print the recovery decision as JSON.
+    """
     def stays(why: str) -> int:
         print(json.dumps({"reopened": False, "why": why}))
         return 0

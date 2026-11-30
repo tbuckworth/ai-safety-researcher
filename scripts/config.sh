@@ -87,7 +87,7 @@ add_local_bin_to_path() {
 # exists.
 mailroom_tool() {
     local var="RESEARCHER_${1//-/_}"
-    var="${var^^}"
+    var=$(printf '%s' "$var" | tr '[:lower:]' '[:upper:]')
     if [ -n "${!var:-}" ]; then
         printf '%s\n' "${!var}"
     else
@@ -111,7 +111,8 @@ joined_lines() {
 # no preset returns 2, listing the presets on stderr; a preset that cannot be
 # read returns 1. The runner resolves the `mats` value itself.
 resolve_compute_profile() {
-    local name="${1,,}" presets paid
+    local name presets paid
+    name=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
     if ! [[ "$name" =~ ^[a-z0-9-]+$ ]]; then
         COMPUTE_PROFILE="$1"
         COMPUTE_PROFILE_NAME=custom

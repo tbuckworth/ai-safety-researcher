@@ -788,9 +788,10 @@ def check_brief(run: Path) -> int:
     if sections[1::2] != order:
         raise ValueError(f"methods-brief.md needs one heading per experiment, in order: {', '.join(order)}")
     for experiment, section in zip(order, sections[2::2]):
-        for label in ("Subject sees", "Counted"):
-            if not re.search(rf"^{label}:[ \t]+\S", section, re.MULTILINE):
-                raise ValueError(f"methods-brief.md: {experiment} needs a nonempty '{label}:' line")
+        for labels in (("Example", "Subject sees"), ("Measured", "Counted")):
+            if not any(re.search(rf"^{label}:[ \t]+\S", section, re.MULTILINE) for label in labels):
+                expected = " or ".join(f"'{label}:'" for label in labels)
+                raise ValueError(f"methods-brief.md: {experiment} needs a nonempty {expected} line")
     normalized = " ".join(brief.split())
     for name in ("method-spec.md", *(f"experiments/{experiment}/plan.md" for experiment in order)):
         if " ".join(plan.documents[name].split()) in normalized:

@@ -109,6 +109,33 @@ class ReviewTest(unittest.TestCase):
                 self.assertIn(message, proc.stderr)
         self.assertFalse(self.records())
 
+    def test_check_methods_brief_for_studies_without_subjects(self):
+        examples = (
+            ("document", 'Document row: clause="delivery within 30 days", code="deadline".',
+             "Agreement between two independent document coders."),
+            ("observation", "Observation: arrival=09:00, service_started=09:04.",
+             "Median waiting time in minutes."),
+            ("simulation", "Simulation input: arrival_rate=2/min, service_rate=3/min, seed=17.",
+             "Mean queue length over the simulated hour."),
+        )
+        for kind, example, measurement in examples:
+            for example_label, measurement_label in (
+                    ("Example", "Measured"), ("Example", "Counted"), ("Subject sees", "Measured")):
+                with self.subTest(kind=kind, labels=(example_label, measurement_label)):
+                    blocks = [f"## {experiment}\n{example_label}: {example}\n"
+                              f"{measurement_label}: {measurement}\n"
+                              for experiment in ("exp-f01", "exp-f02")]
+                    brief = ("Which comparison changes the decision? See [the methods](method-spec.md).\n"
+                             + "".join(blocks))
+                    self.write("methods-brief.md", brief)
+                    self.invoke("check-brief")
+                    for block in blocks:
+                        for line in (f"{example_label}: {example}", f"{measurement_label}: {measurement}"):
+                            empty = block.replace(line, line.split(":", 1)[0] + ":")
+                            self.write("methods-brief.md", brief.replace(block, empty))
+                            self.invoke("check-brief", code=1)
+        self.assertFalse(self.records())
+
     def test_independent_plan_reviews_and_bound_auto_approval(self):
         self.invoke("verify", code=1)
         self.invoke("approve-auto", code=1)

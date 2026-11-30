@@ -45,7 +45,7 @@ import time
 
 from methods_amendment import REQUEST, current_amendment, history_for
 from researcher_files import digest, file_digest, write_json
-from researcher_lib import MEASUREMENT_REPAIR_DIR, RUN_CONFIG_FILE, log, read_frontmatter
+from researcher_lib import MEASUREMENT_REPAIR_DIR, RUN_CONFIG_FILE, log, parse_verdict, read_frontmatter
 from review_ledger import DISPOSITIONS, RECEIPT_FINDING_KEYS, STAGES, Ledger, REVIEWS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -163,15 +163,31 @@ def packet(run: Path, phase: str) -> Packet:
         if amendment:
             experiment = amendment["experiment"]
             plan = f"experiments/{experiment}/plan.md"
-            previous = history_for(run, amendment) / "plans" / experiment / "plan.md"
+            history = history_for(run, amendment)
+            previous = history / "plans" / experiment / "plan.md"
             if experiment not in order or (run / plan).read_bytes() == previous.read_bytes():
                 raise ValueError("the amended prerequisite needs a revised plan")
+            original_criteria = history / "success-criteria.md"
+            if original_criteria.is_file() and original_criteria.read_bytes() != (run / "success-criteria.md").read_bytes():
+                raise ValueError("a methods amendment must retain the original success criteria")
             required.extend([REQUEST, "fresh-lockbox-plan.md"])
         optional.extend(["literature/synthesis.md", "novelty-assessment.md", "challenge/kb-lessons.md"])
     if phase == "evidence":
         if not completed:
             raise ValueError("no completed experiment to review")
         optional.extend(["method-spec.md", "success-criteria.md", "methods-order.json"])
+        amendment = current_amendment(run)
+        if amendment:
+            history = history_for(run, amendment).relative_to(run)
+            experiment = f"experiments/{amendment['experiment']}"
+            optional.extend([REQUEST, "fresh-lockbox-plan.md", str(history / "run-outcome.json"),
+                             str(history / experiment / "results.md")])
+            result = run / experiment / "results.md"
+            provenance = f"{experiment}/lockbox-provenance.md"
+            if result.is_file() and parse_verdict(result.read_text()) in {"PASS", "FAIL"}:
+                required.append(provenance)
+            else:
+                optional.append(provenance)
         optional.extend(str((d / "plan.md").relative_to(run)) for d in dirs)
         # A missing or stale design precludes new execution. The same condition
         # is a finding for a retrospective audit of existing observations.
@@ -182,9 +198,13 @@ def packet(run: Path, phase: str) -> Packet:
             approval = checked_approval(run, plan_revision, actor, approval_path)
             provenance = f"Recorded methods decision: {approval['reviews'][0]['decision']}."
             if approval["reviews"][0]["decision"] == "revise" and at_round_cap(run, "approval", plan_revision):
-                provenance += (" The automatic approver still asked for revision in its last round (the round cap), "
-                               "so the experiments ran on this revision as reviewed, its open blocking approval "
-                               "findings to be reported as limitations (docs/WORKFLOW.md, Step 8).")
+                if amendment:
+                    provenance += (" The approval cap did not authorize the amended prerequisite. "
+                                   "Treat its observations as retrospective.")
+                else:
+                    provenance += (" The automatic approver still asked for revision in its last round (the round cap), "
+                                   "so the experiments ran on this revision as reviewed, its open blocking approval "
+                                   "findings to be reported as limitations (docs/WORKFLOW.md, Step 8).")
             p.add(run, str(approval_path.relative_to(run)))
         except (FileNotFoundError, ValueError) as error:
             provenance = f"Prospective agreement cannot be verified: {error}"
@@ -494,6 +514,11 @@ def run_action(action: str, run: Path, approved_revision: str | None, new_cycle:
     if phase == "approval":
         p, path = approval_target(run, p, approved_revision)
         rev = p.revision()
+    amendment = current_amendment(run) if phase == "approval" else None
+    if amendment and not path.is_file():
+        target = run / "experiments" / amendment["experiment"]
+        if (target / "started").exists() or (target / "results.md").exists():
+            raise ValueError("the amended prerequisite already started without prospective approval")
     else:
         # At the reader's cap, review receipts recorded since its last round leave the draft it read.
         rev, late = (reviewed_draft(run, p) if phase == "presentation" and not new_cycle
@@ -511,6 +536,10 @@ def run_action(action: str, run: Path, approved_revision: str | None, new_cycle:
     if action.startswith("verify") or path.is_file():
         saved = (checked_approval(run, rev, actor, path) if phase == "approval"
                  else load_receipt(path, rev, ROLES if phase == "plan" else (phase,)))
+        if amendment:
+            earlier_results = saved.get("results_already_present")
+            if not isinstance(earlier_results, list) or amendment["experiment"] in earlier_results:
+                raise ValueError("the amended prerequisite lacks prospective approval")
         decision = saved["reviews"][0]["decision"]
         if new_cycle:
             raise ValueError(f"a receipt already covers revision {rev}; a new cycle starts on a revision not yet reviewed")
@@ -564,6 +593,10 @@ def run_action(action: str, run: Path, approved_revision: str | None, new_cycle:
         return 0
     capped = phase in CAP_EXIT_STAGES and decision == "revise" and at_round_cap(run, phase, rev)
     if capped:
+        if amendment:
+            print(rev)
+            log("A prospective amendment requires an affirmative methods approval.")
+            return ROUND_CAP_EXIT
         log(f"{phase} review: revision {rev} was reviewed in the last round of its cycle and its reviewer still "
             f"asks for revision. Take the stage's exit at the round cap (docs/WORKFLOW.md, Review Ledger): "
             + ("the experiments run on this revision, its open blocking findings reported as limitations."
@@ -573,9 +606,6 @@ def run_action(action: str, run: Path, approved_revision: str | None, new_cycle:
     if phase == "plan":
         return 0
     if capped:
-        if action == "verify" and phase == "approval" and current_amendment(run):
-            log("A prospective amendment requires an affirmative methods approval.")
-            return ROUND_CAP_EXIT
         return 0 if action == "verify" else ROUND_CAP_EXIT
     return EXIT[decision]
 
@@ -648,7 +678,9 @@ def cap_findings(run: Path) -> int:
             plan_open = Ledger.load(run, "plan").open_blocking()
             ids.extend(f["id"] for f in plan_open)
             authorization = f"The cap permits autonomous execution on revision {revision}."
-            if read_frontmatter(run / "state.md").get("mode") == "interactive":
+            if current_amendment(run):
+                authorization = f"The cap did not authorize the amended prerequisite on revision {revision}."
+            elif read_frontmatter(run / "state.md").get("mode") == "interactive":
                 authorization = f"Human approval could not be verified for revision {revision}."
                 try:
                     plan, path = approval_target(run, packet(run, "plan"))

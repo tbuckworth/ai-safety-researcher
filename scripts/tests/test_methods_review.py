@@ -668,3 +668,37 @@ class ReviewTest(unittest.TestCase):
         result = subprocess.run([sys.executable, helper, self.run, "--reserve", "exp-f01"],
                                 env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+
+    def test_amendment_requires_fresh_prospective_approval_and_lockbox_evidence(self):
+        self.write("state.md", "---\nmode: autonomous\nstatus: complete\ncurrent_step: 11\n---\n")
+        self.write("run-outcome.json", '{"status":"complete","outcome":"no-results"}')
+        self.write("experiments/exp-f01/results.md", "## Verdict: INCONCLUSIVE\n")
+        request = self.run.parent / "request.json"
+        request.write_text(json.dumps({"id": "amended-judge", "experiment": "exp-f01",
+                                       "direction": "Revise the judge under the existing criterion.",
+                                       "lockbox": "Freeze it before opening a fresh disjoint set."}))
+        amend = [sys.executable, SCRIPT.with_name("methods_amendment.py"), self.run, request]
+        for arguments in ([], ["--activate"]):
+            result = subprocess.run(amend + arguments, env=self.env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.invoke("plan", code=1)  # The unmodified prerequisite cannot be approved.
+        self.write("experiments/exp-f01/plan.md", "Freeze the new judge before disclosure.")
+        self.invoke("plan", code=1)  # The reviewed lockbox protocol is required.
+        self.write("fresh-lockbox-plan.md", "Source an independent set and check it against both scored sets.")
+        criteria = (self.run / "success-criteria.md").read_text()
+        self.write("success-criteria.md", "A lower threshold.")
+        self.invoke("plan", code=1)
+        self.write("success-criteria.md", criteria)
+        self.invoke("plan")
+        target = self.run / "experiments/exp-f01"
+        self.write("experiments/exp-f01/started", "")
+        self.invoke("approve-auto", code=1)
+        (target / "started").unlink()
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="1", DECISION="revise")
+        self.invoke("approve-auto", code=5)
+        self.invoke("verify", code=5)
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
+        self.invoke("evidence", code=1)
+        self.write("experiments/exp-f01/lockbox-provenance.md", "Judge frozen before fresh confirmation disclosure.")
+        self.env["DECISION"] = "approve"
+        self.invoke("evidence")

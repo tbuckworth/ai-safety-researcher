@@ -425,14 +425,20 @@ if [ -n "$AMENDMENT_FILE" ] || [ -f "${RUN_DIR}/methods-amendment.json" ]; then
     fi
 fi
 if [ -n "$AMENDMENT_FILE" ]; then
-    AMEND_HOLD=$(guard_hold)
-    if [ -n "$AMEND_HOLD" ] || ! AMEND_JOBS=$(outstanding_jobs) || [ -n "${AMEND_JOBS// /}" ]; then
-        log "ERROR: amendment deferred by the run guard or outstanding jobs." >&2
-        exit 2
+    if [ "$(get_status)" = complete ]; then
+        AMEND_HOLD=$(guard_hold)
+        if [ -n "$AMEND_HOLD" ] || ! AMEND_JOBS=$(outstanding_jobs) || [ -n "${AMEND_JOBS// /}" ]; then
+            log "ERROR: amendment deferred by the run guard or outstanding jobs." >&2
+            exit 2
+        fi
     fi
     python3 "${SCRIPT_DIR}/methods_amendment.py" "$RUN_DIR" "$AMENDMENT_FILE" || exit 2
 fi
 write_run_config
+if [ -n "$AMENDMENT_FILE" ]; then
+    python3 "${SCRIPT_DIR}/methods_amendment.py" "$RUN_DIR" "$AMENDMENT_FILE" --activate || exit 2
+fi
+AMENDMENT_ID=$(state_field "${RUN_DIR}/state.md" amendment_id)
 
 # A resumed run that an older rule stopped at a review cap goes on under the
 # current one: a methods-stop.md that only the approver's former one-revision

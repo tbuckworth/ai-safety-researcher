@@ -66,12 +66,18 @@ def create_receipt(run: Path, history: Path, request: dict) -> dict:
     if (state.get("mode"), state.get("status"), outcome.get("status"), outcome.get("outcome")) != (
             "autonomous", "complete", "complete", "no-results"):
         raise ValueError("only a finished autonomous no-results run can be amended")
+    published = run / ".repo_url"
+    if outcome.get("publish_state") == "pushed" and (not published.is_file() or not published.read_text().strip()):
+        raise ValueError("the published run is missing its original branch reference")
     target = request["experiment"]
     if not any(entry["id"] == target and entry["verdict"] == "INCONCLUSIVE" for entry in scan_experiments(run)):
         raise ValueError("the named prerequisite must have an inconclusive result")
     experiment = run / "experiments" / target
     if experiment.resolve() != experiment or not (experiment / "plan.md").is_file():
         raise ValueError("the prerequisite must have a local experiment directory and plan")
+    criteria = run / "success-criteria.md"
+    if not criteria.is_file() or not criteria.read_text().strip():
+        raise ValueError("the original success criteria are required for a prospective amendment")
     history.mkdir(parents=True, exist_ok=True)
     if history.resolve() != history:
         raise ValueError("the amendment archive must be inside the run")
@@ -93,7 +99,7 @@ def create_receipt(run: Path, history: Path, request: dict) -> dict:
     return receipt
 
 
-def apply(run: Path, request: dict) -> None:
+def apply(run: Path, request: dict, activate: bool) -> None:
     history = history_for(run, request)
     state = run / "state.md"
     fields = read_frontmatter(state)
@@ -113,6 +119,8 @@ def apply(run: Path, request: dict) -> None:
         return
     if fields.get("mode") != "autonomous" or fields.get("status") != "complete":
         raise ValueError("an amendment must start from a finished autonomous run")
+    if activate and (not pending.is_file() or not (history / "receipt.json").is_file()):
+        raise ValueError("prepare the amendment before activating it")
     if (history / "receipt.json").is_file():
         if request_at(history / "request.json") != request:
             raise ValueError("this amendment ID already names another request")
@@ -132,6 +140,8 @@ def apply(run: Path, request: dict) -> None:
     target.mkdir(exist_ok=True)
     shutil.copy2(history / "plans" / target.name / "plan.md", target / "plan.md")
     write_json(run / REQUEST, request)
+    if not activate:
+        return
 
     lines = state.read_text().splitlines(keepends=True)
     end = next(index for index, line in enumerate(lines[1:], 1) if line.strip() == "---")
@@ -147,13 +157,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     parser.add_argument("request", type=Path)
+    parser.add_argument("--activate", action="store_true")
     args = parser.parse_args()
     try:
         run = args.run.resolve(strict=True)
         request = request_at(args.request)
         with (run / ".methods-amendment.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            apply(run, request)
+            apply(run, request, args.activate)
         return 0
     except (OSError, ValueError, TypeError, KeyError) as error:
         print(f"Methods amendment: {error}", file=sys.stderr)

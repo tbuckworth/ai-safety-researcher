@@ -415,6 +415,12 @@ For an operational failure set `review_hold` to the reason and leave the step nu
 
 ## Step 9: Execute Experiments
 
+For a prospective amendment, follow the approved lockbox plan. Freeze the
+judge, prompt and rubric before opening the new confirmation set. Record the
+frozen versions, lockbox identity, disjointness evidence and timing in the
+amended experiment's `lockbox-provenance.md`. A missing check leaves the
+result inconclusive. Use previous scored sets only for diagnostics.
+
 ### Follow-Up Handling
 
 If `state.md` contains `is_followup: true`:

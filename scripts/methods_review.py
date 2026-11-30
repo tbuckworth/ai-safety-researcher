@@ -583,6 +583,13 @@ def mark_started(directory: Path, record: dict | None = None) -> None:
             os.fsync(marker.fileno())
 
 
+def approval_inputs(inputs: dict, study: str, path: Path) -> dict:
+    if path.name.endswith(".human.json"):
+        offered = {**json.loads(study), "mode": "autonomous"}
+        return {**inputs, "study": digest(json_bytes(offered))}
+    return inputs
+
+
 def record_dispatch(run: Path, plan: Packet, name: str, approval_path: Path) -> None:
     order = json.loads(plan.documents["methods-order.json"])
     graph = dependency_map(plan.documents[DEPENDENCIES], order)
@@ -590,7 +597,7 @@ def record_dispatch(run: Path, plan: Packet, name: str, approval_path: Path) -> 
     closure, inputs = scoped_inputs(current.hashes, graph, name)
     mark_started(run / "experiments" / name, {
         "comparison": name, "reviewed_revision": current.revision(),
-        "approval_file": approval_path.name, "inputs": inputs,
+        "approval_file": approval_path.name, "inputs": inputs, "study": current.documents["study"],
         "prerequisites": prerequisite_hashes(run, closure - {name}),
         "started_at": datetime.now(timezone.utc).isoformat(),
     })
@@ -613,9 +620,11 @@ def verified_dispatch(run: Path, name: str, marker: Path) -> Path:
         raise ValueError("invalid scoped approval actor")
     approved = checked_approval(run, filename.split(".", 1)[0], actor, approval_path)
     _, approved_inputs = scoped_inputs(approved["inputs"], graph, name)
+    study = record["study"]
     if (approved["reviews"][0]["decision"] != "approve" or not was_prospective(approved, name, order)
             or datetime.fromisoformat(approved["recorded_at"]) > datetime.fromisoformat(record["started_at"])
-            or record["inputs"] != reviewed_inputs or reviewed_inputs != approved_inputs
+            or record["inputs"] != reviewed_inputs or digest(study.encode()) != reviewed_inputs["study"]
+            or approval_inputs(reviewed_inputs, study, approval_path) != approved_inputs
             or record["prerequisites"] != prerequisite_hashes(run, closure - {name})):
         raise ValueError("scoped dispatch does not match its approved inputs or current prerequisite evidence")
     return approval_path
@@ -626,7 +635,7 @@ def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
     order = json.loads(plan.documents["methods-order.json"])
     graph = dependency_map(plan.documents[DEPENDENCIES], order)
     ledgers = {stage: Ledger.load(run, stage) for stage in ("plan", "approval", "evidence")}
-    if (run / "methods-stop.md").exists() or any(
+    if any(
         "stop" in ledger.rounds[-1]["decisions"].values() for ledger in ledgers.values() if ledger.rounds
     ):
         return {}
@@ -677,9 +686,10 @@ def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
         return {}
     prior, prior_path = max(approvals, key=lambda entry: entry[0]["recorded_at"])
     prior_inputs = prior["inputs"]
+    current_inputs = approval_inputs(current.hashes, current.documents["study"], prior_path)
     comparison_files = {f"experiments/{name}/plan.md" for name in order}
-    all_inputs = set(prior_inputs) | set(current.hashes)
-    changed = {name for name in all_inputs if prior_inputs.get(name) != current.hashes.get(name)}
+    all_inputs = set(prior_inputs) | set(current_inputs)
+    changed = {name for name in all_inputs if prior_inputs.get(name) != current_inputs.get(name)}
     if changed - comparison_files:
         return {}
     return {name: prior_path for name in ready if was_prospective(prior, name, order) and not disputed & closure[name]
@@ -687,6 +697,7 @@ def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
 
 
 def check_comparisons(run: Path, experiment: str | None, start: bool) -> int:
+    require_running_study(run)
     plan = packet(run, "plan")
     order = json.loads(plan.documents["methods-order.json"])
     if experiment is not None and experiment not in order:
@@ -713,7 +724,14 @@ def check_comparisons(run: Path, experiment: str | None, start: bool) -> int:
     return 0
 
 
+def require_running_study(run: Path) -> None:
+    if (run / "methods-stop.md").exists():
+        raise ValueError("a recorded study-wide stop blocks execution")
+
+
 def run_action(action: str, run: Path, approved_revision: str | None, new_cycle: str | None) -> int:
+    if action == "verify":
+        require_running_study(run)
     phase = {"approve-auto": "approval", "approve-human": "approval", "verify": "approval"}.get(
         action, action.removeprefix("verify-"))
     source_phase = "plan" if phase == "approval" else phase

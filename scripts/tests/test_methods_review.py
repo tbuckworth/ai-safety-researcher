@@ -159,6 +159,26 @@ class ReviewTest(unittest.TestCase):
         self.invoke("evidence")
         self.assertIn("Scoped dispatch for exp-f02 could not be verified", self.records()[-1]["prompt"])
 
+    def test_legacy_dispatch_honors_a_recorded_study_stop(self):
+        self.invoke("plan")
+        self.invoke("approve-auto")
+        self.write("methods-stop.md", "Titus stopped the study.")
+        self.invoke("verify-experiment", "exp-f01", "--start", code=1)
+        self.assertFalse((self.run / "experiments/exp-f01/started").exists())
+
+    def test_scoped_dispatch_respects_an_earlier_human_handoff(self):
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":[]}')
+        approved = self.invoke("plan")
+        self.mode("interactive")
+        self.invoke("approve-human", approved)
+        self.env.update(DECISION="revise", COMPARISONS="exp-f02", SOURCES="experiments/exp-f02/plan.md")
+        self.revise_plan("Changed downstream measurement.")
+        self.invoke("verify-experiment", "exp-f01", "--start")
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
+        self.env["DECISION"] = "approve"
+        self.invoke("evidence")
+        self.assertIn("Verified prospective dispatch for exp-f01", self.records()[-1]["prompt"])
+
     def test_independent_plan_reviews_and_bound_auto_approval(self):
         self.invoke("verify", code=1)
         self.invoke("approve-auto", code=1)

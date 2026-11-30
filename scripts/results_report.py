@@ -182,6 +182,12 @@ def template_report(run_dir: Path, *, facts: dict, issue_url: str, host_alias: s
 
     rows = [("Outcome", f"<code>{_esc(outcome)}</code>: {_esc(headline)}"),
             ("Experiments", _esc(lib.verdict_tally(counts) or "none ran"))]
+    spending = facts.get("experiment_spend")
+    if spending:
+        amount = ("prior charges unconfirmed" if spending["charged_usd"] is None
+                  else f'${spending["charged_usd"]} charged')
+        rows.append(("Experiment spending", _esc(
+            f'{amount}, ${spending["reserved_usd"]} reserved against a ${spending["limit_usd"]} limit')))
     if facts["audit"]:
         rows.append(("Results audit", _esc(facts["audit"])))
     if repo_web:

@@ -7,6 +7,9 @@ from tempfile import NamedTemporaryFile
 from typing import BinaryIO
 
 
+RUN_CONFIG_FILE = "run-config.json"
+
+
 def digest(data: bytes) -> str:
     return sha256(data).hexdigest()
 

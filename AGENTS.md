@@ -53,6 +53,7 @@ Entry points:
 - `scripts/methods_review.py`: review and approve versioned methods, evidence and presentation (see `docs/WORKFLOW.md`).
 - `scripts/measurement_repair.py`: reserve one measurement repair and install its reviewed result (see `docs/AUTONOMOUS.md`).
 - `scripts/harness_lessons.py`: record and review cross-run improvements (see `docs/KNOWLEDGE-BASE.md`).
+- `scripts/experiment_spend.py`: reserve and settle paid research operations against the saved run allowance.
 - `scripts/preflight_checks.py`: an experiment's pre-flight checks.
 - `scripts/config.sh KEY...`: prints configured values; the runner and the helpers source it.
 - `scripts/kb-init.sh [path]`: bootstraps the global knowledge base.

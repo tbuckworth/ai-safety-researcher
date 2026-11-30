@@ -104,16 +104,15 @@ write_run_config() {
     # plugin's commit) and RUN_CONFIG_CHANGES added to the earlier ones. A run
     # whose settings cannot be saved could not be resumed with them, so a
     # failure stops the run (exit 1).
-    local input launch temp="${RUN_DIR}/run-config.runtime.tmp"
+    local input launch kind=new
+    if [ -n "$IN_PROGRESS" ]; then kind=resume; fi
     launch=$(json_object started "$(date -Iseconds)" plugin_commit "$PLUGIN_COMMIT" owner "$RUN_OWNER" \
         | jq --argjson timeout "$TIMEOUT_SECONDS" '. + {timeout_seconds: $timeout}')
     input=$(jq -n --argjson settings "$(settings_json "${RUN_SETTINGS[@]}")" \
         --argjson resolved "$(resolved_settings_json)" --argjson changes "$RUN_CONFIG_CHANGES" \
         --argjson launch "$launch" \
         '{settings: $settings, resolved: $resolved, changes: $changes, launch: $launch}')
-    if ! python3 "$LIB" run-config --run-dir "$RUN_DIR" <<< "$input" > "$temp" \
-        || ! mv "$temp" "${RUN_DIR}/run-config.json"; then
-        rm -f "$temp"
+    if ! python3 "$LIB" run-config --run-dir "$RUN_DIR" --write "$kind" <<< "$input"; then
         log "ERROR: could not write ${RUN_DIR}/run-config.json (the error is above). Stopping."
         exit 1
     fi

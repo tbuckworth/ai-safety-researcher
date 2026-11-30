@@ -44,6 +44,8 @@ from collections.abc import Mapping
 from html.parser import HTMLParser
 from pathlib import Path
 
+from researcher_files import RUN_CONFIG_FILE
+
 # The agent backends a run can use (RESEARCHER_BACKEND). Each one labels the
 # issues it works on with status_label(). A backend added here also needs a branch
 # in the `case "$BACKEND"` statements of scripts/researcher-cron.sh (its settings)
@@ -111,7 +113,6 @@ RUN_SETTINGS = (
     "RESEARCHER_MAX_AUDIT_ROUNDS",
     "RESEARCHER_MAX_REVIEW_ROUNDS",
 )
-RUN_CONFIG_FILE = "run-config.json"
 MEASUREMENT_REPAIR_DIR = "audit/measurement-repair"
 
 # The verdicts an experiment can have (scan_experiments): those parse_verdict reads
@@ -629,7 +630,7 @@ def compute_outcome(run_dir: Path, *, status: str, timed_out: bool, publish_stat
     if next_steps_file.is_file():
         findings = first_bold_field(next_steps_file.read_text(encoding="utf-8", errors="replace"), "Outcome")
 
-    return {
+    facts = {
         "outcome": outcome,
         "success": outcome in SUCCESS_OUTCOMES,
         "reasons": reasons,
@@ -646,6 +647,12 @@ def compute_outcome(run_dir: Path, *, status: str, timed_out: bool, publish_stat
         "next_step_titles": next_step_titles(run_dir),
         "audit": audit_summary(run_dir),
     }
+    if (run_dir / RUN_CONFIG_FILE).is_file():
+        config = json.loads((run_dir / RUN_CONFIG_FILE).read_text())
+        if config.get("spend_ledger"):
+            import experiment_spend
+            facts["experiment_spend"] = experiment_spend.status(run_dir)
+    return facts
 
 
 OUTCOME_HEADLINES = {
@@ -862,11 +869,16 @@ def resume_settings(saved: dict[str, str | None], given: dict[str, str], *, chan
     settings, or, for RESEARCHER_BACKEND alone, when `backend_switch_allowed`.
     Raises SettingChangeRefused for the first other change, in RUN_SETTINGS order.
     """
+    if "RESEARCHER_COMPUTE_BUDGET_USD" in given:
+        # A historical run with no allowance field had no recorded permission to spend.
+        saved = {"RESEARCHER_COMPUTE_BUDGET_USD": None, **saved}
     restore = {name: saved[name] for name in RUN_SETTINGS if name in saved and name not in given}
     changes = []
     for name in RUN_SETTINGS:
         if name not in given or name not in saved or given[name] == saved[name]:
             continue
+        if name == "RESEARCHER_COMPUTE_BUDGET_USD" and saved[name] is None and given[name] == "0":
+            continue  # Both amounts authorize zero paid spend.
         if change_allowed_by:
             accepted_by = change_allowed_by
         elif name == "RESEARCHER_BACKEND" and backend_switch_allowed:
@@ -1038,6 +1050,7 @@ def main(argv: list[str] | None = None) -> int:
     p_config = sub.add_parser("run-config", help="read {settings, resolved, launch, changes} as JSON on stdin; print "
                               "the run directory's run-config.json after this launch")
     p_config.add_argument("--run-dir", required=True, type=Path)
+    p_config.add_argument("--write", choices=("new", "resume"), help="atomically save the launch and its spending limit")
 
     p_login = sub.add_parser("claude-login", help="read what `agent-usage login NAME --json` printed on stdin; print "
                              "how the run's Claude sessions run on that login as JSON (claude_login, plus `unset`: "
@@ -1166,10 +1179,20 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "run-config":
         config = args.run_dir / RUN_CONFIG_FILE
-        previous = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else None
         launch = json.load(sys.stdin)
-        print(json.dumps(run_config(previous, settings=launch["settings"], resolved=launch["resolved"],
-                                    launch=launch["launch"], changes=launch["changes"]), indent=2))
+        if args.write:
+            import experiment_spend
+            try:
+                with experiment_spend.locked(args.run_dir):
+                    previous = json.loads(config.read_text()) if config.is_file() else None
+                    record = run_config(previous, **launch)
+                    experiment_spend.configure(args.run_dir, previous, record, args.write == "resume")
+            except (OSError, KeyError, TypeError, ValueError) as exc:
+                log(f"ERROR: cannot save run configuration: {exc}")
+                return 1
+        else:
+            previous = json.loads(config.read_text()) if config.is_file() else None
+            print(json.dumps(run_config(previous, **launch), indent=2))
         return 0
 
     if args.command == "claude-login":

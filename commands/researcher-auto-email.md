@@ -36,6 +36,7 @@ The run directory is: **{{argument}}**
    - `state.md`: run status, topic, clarifications (especially the Q&A pairs which explain scope and motivation)
    - `kb_<operation>_step<N>: "failed (<reason>)"` fields in `state.md`: each records a knowledge-base action that failed. For each one, add a line above the footer saying which action failed and why.
    - `novelty-assessment.md`: novelty verdict and closest existing work
+   - `run-outcome.json` can include `experiment_spend`. Report actual experimental charges, outstanding authorizations and the total limit. Identify unconfirmed historical spend explicitly.
    - `experiments/*/results.md`: individual experiment results
    - `paper/sections/abstract.tex`: paper abstract (if exists)
    - `next-steps.md`: the ranked next-round plan and the run's self-reflection (written by Step 11, or by the runner when a run ended without one). **This is the primary source for the "Proposed Next Steps" section.** If it is missing, say so in that section and take the steps from the Future Work section below; do not write the file, since the repo was published before this email.

@@ -646,6 +646,13 @@ class RunConfigTest(unittest.TestCase):
             self.resume({"RESEARCHER_BACKEND": "codex", "RESEARCHER_COMPUTE_PROFILE": "local"},
                         backend_switch_allowed=True)
 
+    def test_funding_a_run_predating_the_budget_setting_requires_its_owner(self):
+        budget = "RESEARCHER_COMPUTE_BUDGET_USD"
+        with self.assertRaises(lib.SettingChangeRefused):
+            self.resume({budget: "90"})
+        _, changes = self.resume({budget: "90"}, change_allowed_by="the run owner")
+        self.assertEqual(changes, [{"setting": budget, "from": None, "to": "90", "accepted_by": "the run owner"}])
+
     def test_an_older_run_has_only_its_backend_saved(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(Path(tmp), "older", agent_backend="codex", compute_profile='"Local GPU"')

@@ -296,6 +296,45 @@ the step ends; the experiment rules in `agents/experiment.md` carry the exact
 command. Nothing in the agents or steps assumes a specific device beyond what
 the profile states.
 
+### Experiment spending
+
+Autonomous steps share a dollar allowance in `run-config.json`. Before buying model
+inference, another API service or cloud compute, save the operation as a JSON
+file in the run directory. For example, a bounded batch has this shape:
+
+```json
+{"id":"grade-dev-01","service":"model grading","max_usd":"2.50",
+ "argv":["python3","experiments/exp-001/grade.py","--config","experiments/exp-001/dev.json"]}
+```
+
+Run `python3 scripts/experiment_spend.py RUN run /absolute/path/to/request.json`
+from the plugin checkout. The command runs from `RUN`. It receives the reserved
+maximum in `RESEARCHER_EXPENSE_MAX_USD` and the path for its bill in
+`RESEARCHER_EXPENSE_RECEIPT`. Put credentials in the process environment.
+The command and request are saved with the research records.
+
+Set the maximum from a fixed provider charge, an enforceable service limit, or
+a conservative bound on all billable requests, tokens and job runtime. Cloud
+jobs need a finite shutdown bound independent of the calling session plus the
+account and registration rules above. Use a smaller bounded operation when an
+open-ended purchase has no enforceable ceiling. A shared account credential
+can also incur charges outside the runner. Those require provider-side controls.
+
+The runner reserves the full maximum before launching. Concurrent operations
+share the same balance. Reusing an ID refuses another dispatch, including after
+an interruption. A child that knows its bill writes a receipt such as
+`{"actual_usd":"0.03752"}`. Otherwise the maximum stays reserved until
+`python3 scripts/experiment_spend.py RUN settle ID ACTUAL_USD` records the
+provider-confirmed charge. An unexpected overcharge is recorded at its actual
+value and reported as an error. The `status` action shows the limit, settled
+charges, reservations and remaining funds. The journal is `experiment-spend.json`.
+
+When resuming a paid run from before the journal existed, reconcile the prior
+provider bills and any still-billable jobs first. Record that amount once with
+`python3 scripts/experiment_spend.py RUN opening PRIOR_USD`; until then the
+runner refuses new purchases. New runs start at zero spend. An authorized
+change of allowance preserves purchases and reservations.
+
 ## Resuming a run
 
 A run saves its settings in `run-config.json` in its directory, which is

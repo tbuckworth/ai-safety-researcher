@@ -159,10 +159,29 @@ class ReviewTest(unittest.TestCase):
         self.invoke("evidence")
         self.assertIn("Scoped dispatch for exp-f02 could not be verified", self.records()[-1]["prompt"])
 
+    def test_later_evidence_objection_blocks_dependents_despite_exact_approval(self):
+        self.write("methods-order.json", '["exp-f01","exp-f02","exp-f03"]')
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":["exp-f01"],"exp-f03":[]}')
+        self.write("experiments/exp-f03/plan.md", "An independent comparison.")
+        self.env.update(DECISION="revise", COMPARISONS="exp-f02")
+        self.invoke("plan")
+        self.env["DECISION"] = "approve"
+        self.invoke("approve-auto")
+        self.invoke("verify-experiment", "exp-f01", "--start")
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
+        self.write("experiments/exp-f01/preflight.md", "| method-fidelity | PASS | fixture |\n")
+        self.invoke("verify-experiment", "exp-f02")
+        self.env.update(DECISION="revise", COMPARISONS="exp-f01", SOURCES="experiments/exp-f01/results.md")
+        self.invoke("evidence", code=3)
+        self.invoke("verify-experiment", "exp-f02", "--start", code=1)
+        self.assertFalse((self.run / "experiments/exp-f02/started").exists())
+        self.invoke("verify-experiment", "exp-f03", "--start")
+
     def test_legacy_dispatch_honors_a_recorded_study_stop(self):
         self.invoke("plan")
         self.invoke("approve-auto")
         self.write("methods-stop.md", "Titus stopped the study.")
+        self.invoke("verify", code=1)
         self.invoke("verify-experiment", "exp-f01", "--start", code=1)
         self.assertFalse((self.run / "experiments/exp-f01/started").exists())
 

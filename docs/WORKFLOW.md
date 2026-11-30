@@ -406,7 +406,9 @@ Step 10 loops on itself (re-run the flagged experiment, then re-audit) up to R_M
 
 ### Scoped comparison dispatch
 
-Each new finding records the comparison IDs it could invalidate. A finding
+Each new finding names the contrasts it could invalidate in its text and
+records the corresponding experiment IDs. The experiment remains the launch
+unit when it contains several contrasts. A finding
 with `["*"]`, an unknown scope, or a scope missing from an older receipt is
 treated as study-wide. A study-wide stop blocks dispatch.
 
@@ -425,6 +427,8 @@ requires a fresh review of that revision and a prior affirmative approval of
 the exact comparison and dependency plans. Shared inputs must be unchanged.
 Blocking findings cannot affect the comparison or a prerequisite. Every
 prerequisite needs a recorded PASS with a readable pre-flight record.
+An affirmative methods approval can accept earlier plan objections. Open
+evidence objections still block affected comparisons and their dependents.
 Previously approved work that meets these checks can proceed while the hub
 resolves other comparisons. A cap does not approve disputed work on this
 path. Older studies without a dependency map keep whole-plan verification.
@@ -444,7 +448,7 @@ At the round cap each stage ends this way:
 | Stage | Exit |
 |---|---|
 | Plan | Present the last reviewed revision, unedited, with its open blocking findings as unresolved objections (Step 7); in automatic mode the approver decides on that revision (Step 8). Approval binds to the reviewed inputs, so first undo any edit made after that round: `reviews/plan/<revision>.json` keeps the reviewed methods text under `methods`. |
-| Approval (automatic) | Ordinary experiments run on the last reviewed revision. A prospective amendment with unresolved approval objections goes to the retained-evidence audit. The approval and plan findings go into Limitations (Step 8). |
+| Approval (automatic) | Ordinary whole-plan experiments run on the last reviewed revision. Scoped work at the cap is limited to individually eligible comparisons with prior affirmative approval. A prospective amendment without affirmative approval goes to the retained-evidence audit. The approval and plan findings go into Limitations (Step 8). |
 | Evidence | The audit loop ends at R_MAX (Step 10), and the open findings go to Limitations. |
 | Presentation | Interactive: ask Titus whether to release the last reviewed draft with its open blocking findings listed, or to revise it in a new cycle. Automatic: release the last reviewed draft, unedited, with its open blocking findings listed in `open-review-findings.md` and the run's outcome, which the email and the issue comment carry. A review whose receipt was recorded after the reader's last round, which the reader did not see, adds its stage's open blocking findings to that list (`cap-findings`), whether the reader's last round asked for revision or approved. |
 

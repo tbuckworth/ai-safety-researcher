@@ -555,7 +555,7 @@ def was_prospective(approval: dict, name: str, order: list[str]) -> bool:
             and len(set(earlier)) == len(earlier) and name not in earlier)
 
 
-def scoped_inputs(inputs: dict, graph: dict, name: str) -> tuple[set[str], dict]:
+def comparison_closure(graph: dict, name: str) -> set[str]:
     closure = {name}
     pending = [name]
     while pending:
@@ -563,6 +563,11 @@ def scoped_inputs(inputs: dict, graph: dict, name: str) -> tuple[set[str], dict]
             if prerequisite not in closure:
                 closure.add(prerequisite)
                 pending.append(prerequisite)
+    return closure
+
+
+def scoped_inputs(inputs: dict, graph: dict, name: str) -> tuple[set[str], dict]:
+    closure = comparison_closure(graph, name)
     excluded = {f"experiments/{item}/plan.md" for item in set(graph) - closure}
     return closure, {key: value for key, value in inputs.items() if key not in excluded}
 
@@ -630,8 +635,21 @@ def verified_dispatch(run: Path, name: str, marker: Path) -> Path:
     return approval_path
 
 
+def disputed_comparisons(ledgers, order: list[str]) -> set[str]:
+    affected = {name for ledger in ledgers for finding in ledger.open_blocking()
+                for name in comparison_scope(finding)}
+    known = set(order)
+    return affected if affected <= known else known
+
+
 def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
-    """Decide which comparisons the current evidence allows the hub to dispatch."""
+    """Map eligible IDs to their affirmative approval receipt paths.
+
+    Inputs are the current reviewed plan and dependency map, saved plan and
+    approval receipts, the plan/approval/evidence ledgers, and prerequisite
+    results.md and preflight.md. An active prospective amendment requires
+    whole-plan affirmative approval.
+    """
     order = json.loads(plan.documents["methods-order.json"])
     graph = dependency_map(plan.documents[DEPENDENCIES], order)
     ledgers = {stage: Ledger.load(run, stage) for stage in ("plan", "approval", "evidence")}
@@ -646,14 +664,12 @@ def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
 
     passed = {entry["id"] for entry in scan_experiments(run)
               if entry["verdict"] == "PASS" and entry["preflight"] == "ok"}
-    closure: dict[str, set[str]] = {}
-    ready = []
-    for name in order:
-        closure[name] = {name}.union(*(closure[dep] for dep in graph[name]))
-        if closure[name] - {name} <= passed:
-            ready.append(name)
+    closure = {name: comparison_closure(graph, name) for name in order}
+    ready = [name for name in order if closure[name] - {name} <= passed]
     if approval and approval["reviews"][0]["decision"] == "approve":
-        return {name: path for name in ready if was_prospective(approval, name, order)}
+        disputed = disputed_comparisons([ledgers["evidence"]], order)
+        return {name: path for name in ready if was_prospective(approval, name, order)
+                and not disputed & closure[name]}
     if approval and approval["reviews"][0]["decision"] != "revise":
         return {}
     if current_amendment(run) or not ledgers["plan"].rounds or ledgers["plan"].rounds[-1]["revision"] != current_revision:
@@ -663,11 +679,9 @@ def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
                             or ledgers["approval"].rounds[-1]["revision"] != current_revision):
         return {}
 
-    findings = [finding for ledger in ledgers.values() for finding in ledger.open_blocking()]
-    scopes = [set(comparison_scope(finding)) for finding in findings]
-    if not scopes or any(not scope <= set(order) for scope in scopes):
+    disputed = disputed_comparisons(ledgers.values(), order)
+    if not disputed:
         return {}
-    disputed = set().union(*scopes)
 
     approvals = []
     for candidate_path in sorted((run / REVIEWS / "approval").glob("*.json")):

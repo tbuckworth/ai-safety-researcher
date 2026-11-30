@@ -84,9 +84,9 @@ with what changed.
 A stage has a round cap. The last-round notice specifies what a revision
 request leaves authorized. Report open blocking findings as usual.
 
-For each new finding, give `comparisons`, the exact reviewed experiment IDs
-whose comparisons the finding could invalidate. Include every affected
-comparison. Use `["*"]` for a study-wide objection or when its effect cannot be
-isolated. Rechecks keep the original scope; raise a new finding for broader
-effects. A `stop` is a study-wide stop. Use `revise` for unresolved objections
-to individual comparisons.
+For each new finding, name the affected contrasts in the finding text and
+give `comparisons`, the exact reviewed experiment IDs that contain them. An
+experiment is the launch unit even when it contains several contrasts.
+Use `["*"]` for a study-wide objection or when its effect cannot be isolated.
+Rechecks keep the original scope. Raise a new finding for broader effects.
+A `stop` is study-wide. Use `revise` for unresolved local objections.

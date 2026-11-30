@@ -9,19 +9,14 @@ import sys
 
 from researcher_files import write_json
 
-MODEL = "openai/gpt-4.1-mini"
-CONTEXT = 1_047_576
-MAX_OUTPUT = 32_768
-SNAPSHOT = MODEL + "-2025-04-14"
-# OpenRouter enforces these route ceilings in USD per million tokens.
-MAX_PRICE = {"prompt": 0.4, "completion": 1.6, "request": 0}
+ROUTE_CONFIG = Path(__file__).resolve().parents[1] / "config" / "openrouter-judge.json"
 DISABLED_PLUGINS = ("web", "file-parser", "response-healing", "context-compression", "armor", "fusion")
 
 
-def prepare(config, maximum):
+def prepare(config, maximum, route):
     fields = {"model", "messages", "max_completion_tokens", "output"}
-    if not isinstance(config, dict) or set(config) != fields or config["model"] != MODEL:
-        raise ValueError("Expected a GPT-4.1-mini text judge config (see docs/PAID-JUDGE.md)")
+    if not isinstance(config, dict) or set(config) != fields or config["model"] != route["model"]:
+        raise ValueError("Expected the configured text judge model and fields (see docs/PAID-JUDGE.md)")
     messages = config["messages"]
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages must be a non-empty list")
@@ -31,27 +26,28 @@ def prepare(config, maximum):
                 or not isinstance(message["content"], str)):
             raise ValueError("Only plain text chat messages are supported")
     tokens = config["max_completion_tokens"]
-    if type(tokens) is not int or not 1 <= tokens <= MAX_OUTPUT:
-        raise ValueError("max_completion_tokens must be between 1 and 32768")
+    if type(tokens) is not int or not 1 <= tokens <= route["max_output_tokens"]:
+        raise ValueError(f"max_completion_tokens must be between 1 and {route['max_output_tokens']}")
     output = config["output"]
     if not isinstance(output, str) or Path(output).name != output or output in ("", ".", ".."):
         raise ValueError("output must name a fresh file beside the config")
 
     # Counting the entire native context also covers hidden message framing.
-    upper = (CONTEXT * Decimal(str(MAX_PRICE["prompt"]))
-             + tokens * Decimal(str(MAX_PRICE["completion"]))) / 1_000_000
+    rates = route["max_usd_per_million"]
+    upper = (route["context_tokens"] * Decimal(rates["prompt"])
+             + tokens * Decimal(rates["completion"])) / 1_000_000
     if not maximum.is_finite() or maximum < upper:
         raise ValueError(f"The reservation must cover up to ${upper} for this request")
-    return {"model": MODEL, "messages": messages, "max_tokens": tokens, "temperature": 0,
-            "stream": False, "provider": {"only": ["openai"], "allow_fallbacks": False,
-                                         "require_parameters": True, "max_price": MAX_PRICE},
+    return {"model": route["model"], "messages": messages, "max_tokens": tokens, "temperature": 0,
+            "stream": False, "provider": {"only": [route["provider"]], "allow_fallbacks": False,
+                                         "require_parameters": True, "max_price": {**rates, "request": "0"}},
             "plugins": [{"id": plugin, "enabled": False} for plugin in DISABLED_PLUGINS]}
 
 
-def public_endpoints():
+def public_endpoints(model):
     connection = http.client.HTTPSConnection("openrouter.ai", timeout=15)
     try:
-        connection.request("GET", f"/api/v1/models/{MODEL}/endpoints")
+        connection.request("GET", f"/api/v1/models/{model}/endpoints")
         response = connection.getresponse()
         if response.status != 200:
             raise ValueError("Cannot verify the public OpenRouter model endpoint")
@@ -60,19 +56,21 @@ def public_endpoints():
         connection.close()
 
 
-def verify_route(data):
-    endpoints = [item for item in data["endpoints"] if item.get("tag") == "openai"]
-    if data.get("id") != MODEL or len(endpoints) != 1:
-        raise ValueError("The public GPT-4.1-mini OpenAI route is unavailable or ambiguous")
+def verify_route(data, config):
+    endpoints = [item for item in data["endpoints"] if item.get("tag") == config["provider"]]
+    if data.get("id") != config["model"] or len(endpoints) != 1:
+        raise ValueError("The configured public provider route is unavailable or ambiguous")
     route, = endpoints
-    if (route.get("context_length") != CONTEXT or route.get("max_completion_tokens") != MAX_OUTPUT
+    if (route.get("context_length") != config["context_tokens"]
+            or route.get("max_completion_tokens") != config["max_output_tokens"]
             or "max_tokens" not in route.get("supported_parameters", [])):
         raise ValueError("The public endpoint's token limits changed")
     # Text-only service has input/output tokens, optional discounted reads, and no fixed charge.
     prices = {k: Decimal(str(v)) for k, v in route["pricing"].items()}
+    rates = config["max_usd_per_million"]
     if (any(not v.is_finite() or v < 0 for v in prices.values())
-            or prices["prompt"] * 1_000_000 > Decimal(str(MAX_PRICE["prompt"]))
-            or prices["completion"] * 1_000_000 > Decimal(str(MAX_PRICE["completion"]))
+            or prices["prompt"] * 1_000_000 > Decimal(rates["prompt"])
+            or prices["completion"] * 1_000_000 > Decimal(rates["completion"])
             or prices.get("input_cache_read", 0) > prices["prompt"]
             or any(price for kind, price in prices.items() if kind not in
                    {"prompt", "completion", "input_cache_read", "web_search", "discount"})):
@@ -101,7 +99,8 @@ def run(config_path):
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
         maximum = Decimal(os.environ["RESEARCHER_EXPENSE_MAX_USD"])
-        payload = prepare(config, maximum)
+        route = json.loads(ROUTE_CONFIG.read_text(encoding="utf-8"))
+        payload = prepare(config, maximum, route)
         if os.environ.get("RESEARCHER_OPENROUTER_TEXT_ONLY_ACCOUNT") != "1":
             raise ValueError("The deployment must verify its OpenRouter billing settings (docs/PAID-JUDGE.md)")
         key = os.environ.get("OPENROUTER_API_KEY")
@@ -112,7 +111,7 @@ def run(config_path):
             raise ValueError("The result and expense receipt need different paths")
         if output.exists() or output.is_symlink():
             raise FileExistsError("A fresh judge output filename is required")
-        verify_route(public_endpoints())
+        verify_route(public_endpoints(route["model"]), route)
         with output.open("x", encoding="utf-8") as record:
             submitted = True
             raw = submit(payload, key)
@@ -128,7 +127,8 @@ def run(config_path):
             raise ValueError("OpenRouter did not return a settled numeric usage.cost")
         write_json(receipt, {"actual_usd": format(Decimal(cost), "f")})
         # Record the actual charge even if the provider delivered unusable research output.
-        if response.get("model") not in (MODEL, SNAPSHOT) or str(response.get("provider", "")).lower() != "openai":
+        if (response.get("model") not in (route["model"], route["snapshot"])
+                or str(response.get("provider", "")).lower() != route["provider"]):
             raise ValueError("Unexpected provider or model in the saved result")
         if Decimal(cost) > maximum:
             raise ValueError("OpenRouter charged more than the reservation. Check the account settings.")

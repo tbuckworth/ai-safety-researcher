@@ -552,10 +552,14 @@ def checked_approval(run: Path, revision: str, actor: str, path: Path) -> dict:
     return saved
 
 
-def was_prospective(approval: dict, name: str, order: list[str]) -> bool:
+def prospective_approval_error(approval: dict, name: str, order: list[str]) -> str | None:
     earlier = approval.get("results_already_present")
-    return (isinstance(earlier, list) and all(item in order for item in earlier)
-            and len(set(earlier)) == len(earlier) and name not in earlier)
+    if (not isinstance(earlier, list) or any(item not in order for item in earlier)
+            or len(set(earlier)) != len(earlier)):
+        return "methods approval lacks a valid prior-results record"
+    if name in earlier:
+        return "the original experiment lacks prospective approval"
+    return None
 
 
 def comparison_closure(graph: dict, name: str) -> set[str]:
@@ -629,7 +633,7 @@ def verified_dispatch(run: Path, name: str, marker: Path) -> Path:
     approved = checked_approval(run, filename.split(".", 1)[0], actor, approval_path)
     _, approved_inputs = scoped_inputs(approved["inputs"], graph, name)
     study = record["study"]
-    if (approved["reviews"][0]["decision"] != "approve" or not was_prospective(approved, name, order)
+    if (approved["reviews"][0]["decision"] != "approve" or prospective_approval_error(approved, name, order)
             or datetime.fromisoformat(approved["recorded_at"]) > datetime.fromisoformat(record["started_at"])
             or record["inputs"] != reviewed_inputs or digest(study.encode()) != reviewed_inputs["study"]
             or approval_inputs(reviewed_inputs, study, approval_path) != approved_inputs
@@ -671,7 +675,7 @@ def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
     ready = [name for name in order if closure[name] - {name} <= passed]
     if approval and approval["reviews"][0]["decision"] == "approve":
         disputed = disputed_comparisons([ledgers["evidence"]], order)
-        return {name: path for name in ready if was_prospective(approval, name, order)
+        return {name: path for name in ready if prospective_approval_error(approval, name, order) is None
                 and not disputed & closure[name]}
     if approval and approval["reviews"][0]["decision"] != "revise":
         return {}
@@ -709,7 +713,8 @@ def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
     changed = {name for name in all_inputs if prior_inputs.get(name) != current_inputs.get(name)}
     if changed - comparison_files:
         return {}
-    return {name: prior_path for name in ready if was_prospective(prior, name, order) and not disputed & closure[name]
+    return {name: prior_path for name in ready if prospective_approval_error(prior, name, order) is None
+            and not disputed & closure[name]
             and not changed & {f"experiments/{dep}/plan.md" for dep in closure[name]}}
 
 
@@ -783,9 +788,10 @@ def run_action(action: str, run: Path, approved_revision: str | None, new_cycle:
         saved = (checked_approval(run, rev, actor, path) if phase == "approval"
                  else load_receipt(path, rev, ROLES if phase == "plan" else (phase,)))
         if amendment:
-            earlier_results = saved.get("results_already_present")
-            if not isinstance(earlier_results, list) or amendment["experiment"] in earlier_results:
-                raise ValueError("the amended prerequisite lacks prospective approval")
+            order = json.loads(p.documents["methods-order.json"])
+            reason = prospective_approval_error(saved, amendment["experiment"], order)
+            if reason:
+                raise ValueError(reason)
         decision = saved["reviews"][0]["decision"]
         if new_cycle:
             raise ValueError(f"a receipt already covers revision {rev}; a new cycle starts on a revision not yet reviewed")

@@ -833,7 +833,7 @@ class ReviewTest(unittest.TestCase):
                                 env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
 
-    def test_amendment_requires_fresh_prospective_approval_and_lockbox_evidence(self):
+    def amend_inconclusive_study(self):
         self.write("state.md", "---\nmode: autonomous\nstatus: complete\ncurrent_step: 11\n---\n")
         self.write("run-outcome.json", '{"status":"complete","outcome":"no-results"}')
         self.write("experiments/exp-f01/results.md", "## Verdict: INCONCLUSIVE\n")
@@ -845,6 +845,23 @@ class ReviewTest(unittest.TestCase):
         for arguments in ([], ["--activate"]):
             result = subprocess.run(amend + arguments, env=self.env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_amended_approval_refuses_invalid_prior_result_ids(self):
+        self.amend_inconclusive_study()
+        self.write("experiments/exp-f01/plan.md", "Freeze the new judge before disclosure.")
+        self.write("fresh-lockbox-plan.md", "Freeze a disjoint set before scoring.")
+        revision = self.invoke("plan")
+        self.invoke("approve-auto")
+        self.assertEqual(self.invoke("verify"), revision)
+        path = self.run / "reviews" / "approval" / f"{revision}.json"
+        receipt = json.loads(path.read_text())
+        for earlier in (["exp-unknown"], ["exp-f02", "exp-f02"]):
+            with self.subTest(earlier=earlier):
+                path.write_text(json.dumps(receipt | {"results_already_present": earlier}))
+                self.invoke("verify", code=1)
+
+    def test_amendment_requires_fresh_prospective_approval_and_lockbox_evidence(self):
+        self.amend_inconclusive_study()
         self.invoke("plan", code=1)  # The unmodified prerequisite cannot be approved.
         self.write("experiments/exp-f01/plan.md", "Freeze the new judge before disclosure.")
         self.invoke("plan", code=1)  # The reviewed lockbox protocol is required.

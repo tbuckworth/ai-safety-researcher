@@ -29,15 +29,10 @@ flowchart TD
     P -->|Accepted draft| Z[Release findings]
 ```
 
-The hub works through plan objections privately until the plan is ready or
-the cap is reached, then prepares the interactive brief. The three plan
-reviewers see the same inputs independently. The
-separate automatic approver sees their disagreements. Scoped dispatch
-requires prior affirmative approval, unchanged comparison and shared inputs,
-passed prerequisites and no applicable blocking objection. A study-wide stop
-blocks dispatch. See the [workflow](WORKFLOW.md#scoped-comparison-dispatch) for
-the checks and the [agent inventory](ARCHITECTURE.md#agent-inventory) for
-responsibilities.
+The three plan reviewers see the same inputs independently. The separate
+automatic approver sees their disagreements. See the [workflow](WORKFLOW.md#scoped-comparison-dispatch)
+for which experiments can proceed and the [agent inventory](ARCHITECTURE.md#agent-inventory)
+for responsibilities.
 
 ## Fail-Fast Lambda Ordering
 

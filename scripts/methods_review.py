@@ -19,7 +19,8 @@ exit at the cap (docs/WORKFLOW.md, Review Ledger): the experiments run on that
 revision, or the draft is released, with the open blocking findings reported
 (cap-findings lists them). A presentation packet that differs from the one read
 at the cap only in review receipts written since (inputs under reviews/) is that
-draft still. `verify` admits such an approval (exit 0). Errors use
+draft still. `verify` admits a capped original design (exit 0). An amended
+prerequisite requires affirmative approval before execution. Errors use
 exit 1. Each stage keeps a review ledger (review_ledger.py) that every later round
 of it sees; a later round's new blocking finding must concern an input changed
 since the round that last reviewed it (the certified range). respond records the
@@ -45,7 +46,7 @@ import time
 
 from methods_amendment import REQUEST, current_amendment, history_for
 from researcher_files import digest, file_digest, write_json
-from researcher_lib import MEASUREMENT_REPAIR_DIR, RUN_CONFIG_FILE, log, parse_verdict, read_frontmatter
+from researcher_lib import MEASUREMENT_REPAIR_DIR, RUN_CONFIG_FILE, VALID_VERDICTS, log, parse_verdict, read_frontmatter
 from review_ledger import DISPOSITIONS, RECEIPT_FINDING_KEYS, STAGES, Ledger, REVIEWS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -186,7 +187,7 @@ def packet(run: Path, phase: str) -> Packet:
                              str(history / experiment / "results.md")])
             result = run / experiment / "results.md"
             provenance = f"{experiment}/lockbox-provenance.md"
-            if result.is_file() and parse_verdict(result.read_text()) in {"PASS", "FAIL"}:
+            if result.is_file() and parse_verdict(result.read_text()) in VALID_VERDICTS:
                 required.append(provenance)
             else:
                 optional.append(provenance)

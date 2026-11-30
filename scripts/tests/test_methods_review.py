@@ -703,8 +703,10 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("Only affirmative approval authorizes amended execution.", self.records()[-1]["prompt"])
         self.assertNotIn("the experiments run on this revision", self.records()[-1]["prompt"])
         self.invoke("verify", code=5)
-        self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
-        self.invoke("evidence", code=1)
+        for verdict in ("PASS", "FAIL", "MIXED", "PARTIAL"):
+            with self.subTest(verdict=verdict):
+                self.write("experiments/exp-f01/results.md", f"## Verdict: {verdict}\n")
+                self.invoke("evidence", code=1)
         self.write("experiments/exp-f01/lockbox-provenance.md", "Judge frozen before fresh confirmation disclosure.")
         self.env["DECISION"] = "approve"
         self.invoke("evidence")

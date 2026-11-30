@@ -52,7 +52,7 @@ Parse it as: `<step-number> <run-directory-path>`
 
 - **Normal flow**: Set `current_step: N` → wrapper runs step N+1.
 - **Loop back**: Set `current_step` to the step BEFORE the target (e.g., to re-run Step 2, set `current_step: 1`).
-- **Skip experiments**: the rethink path and a stated stop set `current_step: 9`; the wrapper runs Step 10 (audit), which short-circuits when there is nothing to audit and advances to Step 11 (report). A review round cap never skips them.
+- **Skip experiments**: the rethink path and a stated stop set `current_step: 9`; the wrapper runs Step 10 (audit), which short-circuits when there is nothing to audit and advances to Step 11 (report). When a completed study is reopened, the amended prerequisite waits for affirmative methods approval.
 - **Audit remediation**: the Step 10 executor keeps `current_step: 10` and sets `status: audit_remediating` to request another audit round (the wrapper re-enters Step 10), or `status: audit_complete` to advance to Step 11.
 - **Terminal**: Set `status: complete` or `status: failed` → wrapper stops.
 

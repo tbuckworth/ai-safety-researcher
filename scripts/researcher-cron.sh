@@ -467,6 +467,11 @@ AMENDMENT_ID=$(state_field "${RUN_DIR}/state.md" amendment_id)
 # limit wrote is superseded (the run re-enters Step 8), and a draft Step 11 held
 # at the final reader's round cap is released (docs/AUTONOMOUS.md, Resuming a run).
 if [ -n "$IN_PROGRESS" ]; then
+    # A new review must see the launch settings that the runner will preserve
+    # after the step. The amendment archive already contains the prior settings.
+    if [ -n "$AMENDMENT_ID" ] || [ "$RUN_CONFIG_CHANGES" != "[]" ]; then
+        ensure_runtime_state || { log "ERROR: could not restore run settings to state.md before resuming."; exit 1; }
+    fi
     REOPEN_RC=0
     reopen_declined_methods || REOPEN_RC=$?
     case "$REOPEN_RC" in

@@ -27,7 +27,7 @@ class PaidJudgeTest(unittest.TestCase):
             "RESEARCHER_OPENROUTER_TEXT_ONLY_ACCOUNT": "1", "OPENROUTER_API_KEY": "fixture-only",
             "RESEARCHER_EXPENSE_RECEIPT": str(self.receipt), "RESEARCHER_EXPENSE_MAX_USD": "0.45",
         }, clear=True)
-        self.route = {"id": paid_judge.MODEL, "endpoints": [
+        self.route = {"id": "openai/gpt-4.1-mini", "endpoints": [
             {"tag": "openai", "context_length": 1047576, "max_completion_tokens": 32768,
              "supported_parameters": ["max_tokens", "temperature"],
              "pricing": {"prompt": "0.0000004", "completion": "0.0000016",
@@ -90,7 +90,7 @@ class PaidJudgeTest(unittest.TestCase):
         self.assertEqual(payload["max_tokens"], 128)
         self.assertEqual(payload["provider"], {"only": ["openai"], "allow_fallbacks": False,
                                               "require_parameters": True, "max_price": {
-                                                  "prompt": 0.4, "completion": 1.6, "request": 0}})
+                                                  "prompt": "0.4", "completion": "1.6", "request": "0"}})
         self.assertIn({"id": "web", "enabled": False}, payload["plugins"])
         self.assertTrue(all(p["enabled"] is False for p in payload["plugins"]))
         self.assertNotIn("tools", payload)

@@ -81,8 +81,12 @@ The request also lists, for each reviewed input, whether it changed since the
 round of this stage that last reviewed it. Read all of the material, beginning
 with what changed.
 
-A stage has a round cap. When the request says this is its last round, a
-"revise" no longer withholds the material: the automatic approver's
-experiments then run on this revision, and the draft a final reader read may be
-released, each with your open blocking findings reported beside it. Use "stop"
-only as defined above.
+A stage has a round cap. The last-round notice specifies what a revision
+request leaves authorized. Report open blocking findings as usual.
+
+For each new finding, give `comparisons`, the exact reviewed experiment IDs
+whose comparisons the finding could invalidate. Include every affected
+comparison. Use `["*"]` for a study-wide objection or when its effect cannot be
+isolated. Rechecks keep the original scope; raise a new finding for broader
+effects. A `stop` is a study-wide stop. Use `revise` for unresolved objections
+to individual comparisons.

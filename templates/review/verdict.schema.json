@@ -25,9 +25,10 @@
           "title": {"type": "string"},
           "text": {"type": "string"},
           "reopens": {"type": "string"},
-          "sources": {"type": "array", "items": {"type": "string"}}
+          "sources": {"type": "array", "items": {"type": "string"}},
+          "comparisons": {"type": "array", "items": {"type": "string"}}
         },
-        "required": ["blocking", "title", "text", "reopens", "sources"],
+        "required": ["blocking", "title", "text", "reopens", "sources", "comparisons"],
         "additionalProperties": false
       }
     }

@@ -321,6 +321,13 @@ if [ "$step" = 11 ]; then
     printf '# Proposed Next Steps\n\n**Outcome**: Mock finding holds on the toy setup.\n\n## Ranked Next Steps\n\n### 1. Validate the metric at t=0\n- **Do**: x\n' \
         > "${run_dir}/next-steps.md"
 fi
+if [ "$step" = 9 ] && [ "${MOCK_SCOPED_DISPATCH:-false}" = true ]; then
+    python3 "$MOCK_REVIEW_HELPER" verify-experiment "$run_dir" exp-001
+    if python3 "$MOCK_REVIEW_HELPER" verify-experiment "$run_dir" exp-002; then
+        echo "The disputed comparison was incorrectly cleared." >&2
+        exit 65
+    fi
+fi
 "$(dirname "$0")/mock-methods" "$step" "$run_dir"
 case "$step" in
     9)
@@ -602,6 +609,27 @@ run_researcher "RESEARCHER_RUN_DIR=$RUN" "RESEARCHER_AMENDMENT_FILE=${CASE_DIR}/
 assert_eq "$RC" 2 "a completed amendment cannot be replayed"
 assert_grep 'amendment has already finished' "${CASE_DIR}/stdout.log"
 assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "6 7 8 9 10 11" "replay performed no work"
+
+new_case scoped-dispatch
+write_run 2026-01-28-scoped 8 methods_partial_at_cap
+RUN="${OUT}/2026-01-28-scoped"
+mkdir -p "${RUN}/experiments/exp-002"
+printf 'Original downstream comparison.\n' > "${RUN}/experiments/exp-002/plan.md"
+printf '%s\n' '["exp-001","exp-002"]' > "${RUN}/methods-order.json"
+printf '%s\n' '{"exp-001":[],"exp-002":["exp-001"]}' > "${RUN}/methods-dependencies.json"
+python3 "$MOCK_REVIEW_HELPER" plan "$RUN"
+python3 "$MOCK_REVIEW_HELPER" approve-auto "$RUN"
+printf 'Revised downstream comparison.\n' > "${RUN}/experiments/exp-002/plan.md"
+python3 "$MOCK_REVIEW_HELPER" plan "$RUN"
+approval_rc=0
+MOCK_APPROVER_COUNTER="${CASE_DIR}/approver-calls" MOCK_APPROVER_DECISIONS=revise MOCK_COMPARISONS=exp-002 \
+    python3 "$MOCK_REVIEW_HELPER" approve-auto "$RUN" || approval_rc=$?
+assert_eq "$approval_rc" 5 "the downstream comparison is disputed at the cap"
+run_researcher MOCK_SCOPED_DISPATCH=true RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Ignored topic"
+assert_eq "$RC" 0 "the runner dispatched already-approved independent work"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "9 10 11" "the stale whole-plan receipt did not block independent work"
+assert_grep 'PASS' "${RUN}/experiments/exp-001/results.md"
+[ ! -e "${RUN}/experiments/exp-002/started" ] || fail "the disputed comparison was launched"; ok
 
 # A stale approval returns to design once and then holds, before any real
 # experiment step, even if the planning hub repeatedly claims it is ready.

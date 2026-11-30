@@ -37,6 +37,8 @@ else:
     sources = [n for n in os.environ["SOURCES"].split(",") if n] if "SOURCES" in os.environ else allowed
     new = [{"blocking": blocking, "title": "Split", "text": "One fixed split",
             "reopens": os.environ.get("REOPENS", ""), "sources": sources}]
+    if "comparisons" in schema["properties"]["new_findings"]["items"]["properties"]:
+        new[0]["comparisons"] = os.environ.get("COMPARISONS", "*").split(",")
     output.write_text(json.dumps({"decision": decision, "summary": "Scope justified",
                                   "rechecks": rechecks, "new_findings": new}))
 print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "output_tokens": 5}}))
@@ -84,6 +86,51 @@ class ReviewTest(unittest.TestCase):
     def draft(self, text):
         self.write("briefing.md", text)
         self.write("review-figures.json", '{"figures":[],"reason":"Text-only briefing."}')
+
+    def test_a_scoped_objection_leaves_an_unchanged_approved_comparison_eligible(self):
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":["exp-f01"]}')
+        self.invoke("plan")
+        self.invoke("approve-auto")
+        self.invoke("verify-experiment", "exp-f02", code=1)
+        self.revise_plan("A revised measurement in the downstream comparison.")
+        self.env.update(DECISION="revise", COMPARISONS="exp-f02", SOURCES="experiments/exp-f02/plan.md")
+        revision = self.invoke("plan")
+        self.invoke("approve-auto", code=3)
+        self.assertEqual(self.ledger("approval")["findings"][-1]["comparisons"], ["exp-f02"])
+        receipt = json.loads((self.run / "reviews" / "approval" / f"{revision}.json").read_text())
+        self.assertEqual(receipt["reviews"][0]["findings"][-1]["comparisons"], ["exp-f02"])
+        self.invoke("verify-experiment", "exp-f01")
+        self.invoke("verify-experiment", "exp-f02", code=1)
+        self.assertEqual(self.invoke("eligible-experiments"), "exp-f01")
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS")
+        self.invoke("eligible-experiments", code=1)
+
+    def test_unscoped_or_study_wide_objections_prevent_partial_execution(self):
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":[]}')
+        self.invoke("plan")
+        self.invoke("approve-auto")
+        self.revise_plan("Changed downstream measurement.")
+        self.env.update(DECISION="revise", SOURCES="experiments/exp-f02/plan.md")
+        self.invoke("plan")
+        self.invoke("approve-auto", code=3)
+        self.invoke("verify-experiment", "exp-f01", code=1)
+        ledger = self.ledger("approval")
+        del ledger["findings"][-1]["comparisons"]
+        self.write("reviews/approval/ledger.json", json.dumps(ledger))
+        self.invoke("verify-experiment", "exp-f01", code=1)
+
+    def test_partial_execution_preserves_an_interactive_approval(self):
+        self.mode("interactive")
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":[]}')
+        approved = self.invoke("plan")
+        self.invoke("approve-human", approved)
+        self.revise_plan("Changed downstream measurement.")
+        self.env.update(DECISION="revise", COMPARISONS="exp-f02", SOURCES="experiments/exp-f02/plan.md")
+        self.invoke("plan")
+        self.invoke("verify-experiment", "exp-f01")
+        self.invoke("verify-experiment", "exp-f02", code=1)
+        self.write("methods-stop.md", "Titus stopped the study.")
+        self.invoke("verify-experiment", "exp-f01", code=1)
 
     def test_independent_plan_reviews_and_bound_auto_approval(self):
         self.invoke("verify", code=1)

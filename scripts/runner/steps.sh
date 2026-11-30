@@ -280,7 +280,7 @@ run_step() {
         fi
 
         # Check on every attempt, including a resumed or manually advanced run.
-        if [ "$step" = 9 ] && ! review_run verify; then
+        if [ "$step" = 9 ] && ! review_run verify && ! review_run eligible-experiments; then
             if ! has_experiment_results && ! compgen -G "${RUN_DIR}/experiments/exp-*/started" >/dev/null \
                 && [ "$(state_field "${RUN_DIR}/state.md" methods_gate_replanned)" != true ]; then
                 log "No current methods approval; returning to design before any experiment launch."

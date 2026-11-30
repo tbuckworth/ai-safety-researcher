@@ -201,9 +201,9 @@ new='[]'
 if [ "$decision" = revise ]; then
     new='[{"blocking":true,"title":"Mock objection","text":"The draft overstates the result.","reopens":""}]'
 fi
-jq -n --arg decision "$decision" --argjson new "$new" --slurpfile schema "$schema" \
+jq -n --arg decision "$decision" --arg scope "${MOCK_COMPARISONS:-*}" --argjson new "$new" --slurpfile schema "$schema" \
     '{decision: $decision, summary: "Mock review completed.",
-      new_findings: ($new | map(.sources = $schema[0].properties.new_findings.items.properties.sources.items.enum)),
+      new_findings: ($new | map(.sources = $schema[0].properties.new_findings.items.properties.sources.items.enum | .comparisons = ($scope | split(",")))),
       rechecks: ($schema[0].properties.rechecks.required
                  | map({key: ., value: {status: "resolved", blocking: true, text: "Resolved."}}) | from_entries)}' \
     > "$output"

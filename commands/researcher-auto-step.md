@@ -383,6 +383,12 @@ If `state.md` contains `is_followup: true`:
 
 ## Step 6: Write and challenge the methods
 
+For comparisons intended to proceed independently, write
+`methods-dependencies.json` alongside the ordered plan. Name every planned
+experiment and list its earlier prerequisites, using an empty list only for
+an independent comparison. Preserve shared controls and scientific stopping
+rules. See WORKFLOW.md's scoped comparison dispatch.
+
 For a prospective amendment, read `methods-amendment.json` and the original
 records under `superseded/amendment-<id>/`. Revise only the named prerequisite
 and preserve all unaffected results. Keep `success-criteria.md` unchanged as
@@ -407,12 +413,19 @@ Prepare the short methods decision from WORKFLOW.md Step 7 for the independent a
 Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" approve-auto RUN`. Use only the recorded decision. The approver has up to the round cap of rounds (WORKFLOW.md Step 8); the helper counts them. With `status: methods_reopened` the runner has superseded a stop that a former one-revision rule wrote (`methods_reopened` says where it moved it): decide again under this rule as below.
 
 - **Exit 0**: record the approved revision, `criteria_approved: true`, `current_step: 8` and `fail_fast_agreement: true`.
-- **Exit 3** (a revision below the cap): answer each of the approver's open blocking findings with `methods_review.py respond RUN approval ...` and set `current_step: 5, status: methods_revision_requested` to revise the plan in Step 6.
+- **Exit 3** (a revision below the cap): answer each open blocking finding with
+  `methods_review.py respond RUN approval ...`. If `eligible-experiments RUN`
+  lists unchanged, previously approved comparisons, set `current_step: 8,
+  status: methods_partially_approved` and execute only eligible work in Step 9.
+  Otherwise set `current_step: 5, status: methods_revision_requested`.
 - **Exit 5** (the approver's last round still asks for revision). For a
   prospective amendment, write `methods-stop.md` with the open scientific
   objections and set `current_step: 9, status: methods_declined` for the
   retained-evidence audit. An affirmative approval is required for execution.
-  For other runs, use the reviewed revision. If `approve-auto` ran no review
+  For a run with `methods-dependencies.json`, run `eligible-experiments RUN`.
+  If any work is eligible, set `current_step: 8, status: methods_partial_at_cap`.
+  Otherwise go to the retained-evidence audit. For ordinary whole-plan runs,
+  use the reviewed revision. If `approve-auto` ran no review
   because the plan changed after that round, first restore the plan files from
   the `methods` of `reviews/plan/<printed revision>.json` and run it again.
   Record the revision, `criteria_approved: true`, `methods_admitted_at_cap: true`,
@@ -420,7 +433,7 @@ Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" approve-auto RUN`
   findings as limitations (`methods_review.py cap-findings RUN` lists them).
 - **Exit 4** (a stated stop): write `methods-stop.md` giving the reason and set `current_step: 9, status: methods_declined`. The audit and report must distinguish design insufficiency from empirical evidence against the hypothesis.
 
-For an operational failure set `review_hold` to the reason and leave the step number unchanged. An approval for an earlier version or a parent run cannot admit execution.
+For an operational failure set `review_hold` to the reason and leave the step number unchanged. An approval from a parent run cannot admit execution.
 
 ## Step 9: Execute Experiments
 
@@ -448,7 +461,7 @@ If `state.md` contains `is_followup: true`:
    accepted measurement repair, use its re-audited verdict for the prerequisite
    and continue with the remaining approved experiment IDs in the original order.
    Each new launch still requires the current approval and remaining budget.
-   a. Before each launch run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" verify RUN` and mark `experiments/<id>/started`. Stop before dispatch if verification fails. A material change returns to Steps 6–8; never rebuild the approved plan from state.md.
+   a. Before each launch run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" verify-experiment RUN ID` and mark `experiments/<id>/started` only after it succeeds. Record and skip deferred comparisons. Recheck eligibility after each result so cleared prerequisites can admit dependent work. A material change returns to Steps 6–8.
    b. **Spawn experiment agent**:
       ```
       Task(subagent_type="researcher:experiment", prompt="""
@@ -481,6 +494,11 @@ If `state.md` contains `is_followup: true`:
 5. After all experiments (or after a fail-fast stop):
    - Update `state.md`: `current_step: 9`, with `status: experiments_complete` when every planned experiment ran. After a fail-fast stop keep `status: experiments_done_with_failure`: Step 10 starts with a triage pass.
    - Include results summary: which experiments passed, which failed, key metrics.
+   - When scoped work was eligible and some comparisons remain disputed, retain
+     every result. From `methods_partially_approved`, set `current_step: 5,
+     status: methods_revision_requested` for the deferred design. From
+     `methods_partial_at_cap`, set `current_step: 9, status: experiments_complete`
+     and audit the results already obtained. Preserve the ordinary fail-fast path.
 
 ---
 

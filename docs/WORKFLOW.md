@@ -404,6 +404,31 @@ Step 10 loops on itself (re-run the flagged experiment, then re-audit) up to R_M
 
 ## Review Ledger
 
+### Scoped comparison dispatch
+
+Each new finding records the comparison IDs it could invalidate. A finding
+with `["*"]`, an unknown scope, or a scope missing from an older receipt is
+treated as study-wide. A study-wide stop blocks dispatch.
+
+To use scoped dispatch, include `methods-dependencies.json` in the reviewed
+methods. It maps every experiment ID to its earlier prerequisites, for
+example `{"exp-001":[],"exp-002":["exp-001"]}`. An empty list declares an
+independent comparison. The comparison order and dependency map are shared
+review inputs.
+
+`methods_review.py eligible-experiments RUN` lists outstanding eligible
+comparisons. Check `methods_review.py verify-experiment RUN ID` immediately
+before starting each experiment. When the current revision is disputed, this
+requires a fresh review of that revision and a prior affirmative approval of
+the exact comparison and dependency plans. Shared inputs must be unchanged.
+Blocking findings cannot affect the comparison or a prerequisite. Every
+prerequisite needs a recorded PASS with a readable pre-flight record.
+Previously approved work that meets these checks can proceed while the hub
+resolves other comparisons. A cap does not approve disputed work on this
+path. Older studies without a dependency map keep whole-plan verification.
+
+### Findings and review rounds
+
 Each review stage (plan, approval, evidence, presentation) runs in rounds, one per revision of its inputs. `methods_review.py` keeps the stage's findings in `reviews/<stage>/ledger.json` and gives that ledger to every later round, so that each reviewer re-checks what was already raised and how the hub answered it, rather than reviewing each revision afresh and reopening settled points.
 
 - **Findings.** Each finding has a stable id (`presentation-3`), a title, a blocking flag and a status, open or resolved. The reviewer that raised a finding re-checks it in every later round until it is resolved. A resolved finding is settled: a reviewer reopens it only with a new finding that names it and gives a new reason. [`templates/review/instructions.md`](../templates/review/instructions.md) defines a blocking finding for each stage and gives the reviewers these rules.

@@ -25,6 +25,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 
+# Keep this checkout consistent while steps load prompts and helpers from it.
+# The desktop updater takes the exclusive lock before fast-forwarding main.
+if [[ "$OSTYPE" == linux* ]]; then
+    exec {CHECKOUT_LOCK}<"$REPO_DIR"
+    if ! flock --nonblock --shared "$CHECKOUT_LOCK"; then
+        echo "Researcher checkout is being updated; retry this launch." >&2
+        exit 3
+    fi
+fi
+
 # shellcheck source=config.sh
 source "${SCRIPT_DIR}/config.sh"
 add_local_bin_to_path

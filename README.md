@@ -42,30 +42,29 @@ For autonomous mode only:
 
 ## Installation
 
-1. Clone the repo:
-   ```bash
-   git clone https://github.com/tbuckworth/ai-safety-researcher.git researcher
-   cd researcher
-   ```
+On a machine with Titus's shared Claude and Codex marketplaces configured, run:
 
-2. For Claude Code, register the repository as a local plugin:
-   ```json
-   {
-     "plugins": [
-       "/path/to/researcher"
-     ]
-   }
-   ```
+```bash
+researcher-update
+```
 
-3. For Codex, expose this directory from a configured local marketplace and
-   install `researcher@<marketplace>`. In Titus's shared setup this is:
-   ```bash
-   bash ~/pyg/claude-remote-setup/setup-codex.sh
-   ```
+For the first install, run `scripts/update_plugins.py` from a current clone of
+this repository. It installs the command in `~/.local/bin`. Each invocation
+fetches the published Researcher revision, updates its registered Claude scopes
+and its Codex plugin, and checks the installed files against the release.
+Both clients get the same workflow. Open a new session to load new prompts.
 
-The repository contains separate `.claude-plugin/plugin.json` and
-`.codex-plugin/plugin.json` manifests, while commands, agents, templates, and
-workflow documentation remain shared.
+Claude's marketplace entry supplies the Git URL. Codex's local catalogue
+uses a symlink to a clean snapshot of that revision under the user's data
+directory. The updater also fast-forwards the clean `main` checkout used by
+scheduled runs on the configured desktop when it is idle. It leaves other
+working copies alone. `RESEARCHER_CLAUDE_MARKETPLACE` and
+`RESEARCHER_CODEX_MARKETPLACE` select the catalogues in `config/researcher.env`.
+`RESEARCHER_HOST_ALIASES` and `RESEARCHER_RUNNER_DIR` identify the desktop checkout.
+
+For other installations, publish this repository through your client's plugin
+marketplace. The client manifests are `.claude-plugin/plugin.json` and
+`.codex-plugin/plugin.json`; commands, agents, skills and templates are shared.
 
 ## Usage
 

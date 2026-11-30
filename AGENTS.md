@@ -58,6 +58,7 @@ Entry points:
 - `scripts/experiment_spend.py`: reserve and settle paid research operations against the saved run allowance.
 - `scripts/preflight_checks.py`: an experiment's pre-flight checks.
 - `scripts/config.sh KEY...`: prints configured values; the runner and the helpers source it.
+- `scripts/update_plugins.py` installs the per-machine `researcher-update` command described in the README.
 - `scripts/kb-init.sh [path]`: bootstraps the global knowledge base.
 - `scripts/create-followup-issue.sh`: files a follow-up research issue.
 - `scripts/send-results-email.sh <run-dir>`: sends a run's results email through agent-mail.

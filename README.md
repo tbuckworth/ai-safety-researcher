@@ -33,7 +33,7 @@ Given a research topic, the agent:
 - **jq**: for JSON parsing in the cron wrapper (Ubuntu: `sudo apt install jq`)
 
 For autonomous mode only:
-- **Compute**: sized to a per-run compute profile (`RESEARCHER_COMPUTE_PROFILE`): the `local` preset is a local NVIDIA GPU with CUDA drivers; the `modal` and `lambda` presets use paid cloud GPUs, and need a Modal or Lambda login, the `cloud-watch` CLI and a budget (`RESEARCHER_COMPUTE_BUDGET_USD`). See [`docs/AUTONOMOUS.md`](docs/AUTONOMOUS.md#compute-profile-hardware-agnostic).
+- **Compute**: the autonomous runner uses the local GPU by default. Its experiment allowance covers model APIs, other model services and approved cloud compute. Cloud GPUs require the corresponding Modal or Lambda login and the `cloud-watch` CLI. See [compute profiles and spending](docs/AUTONOMOUS.md#compute-profile-hardware-agnostic).
 - **Configuration**: the deployment's defaults (storage, GitHub owner and task queue, email recipient, models, limits) are in `config/researcher.env`; set a variable in the environment to override one.
 - **The agent mailroom** (`~/pyg/agent-mailroom`): the results email goes from
   the agents' mail account through it (`agent-mail`), never from the recipient's

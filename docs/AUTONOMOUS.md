@@ -208,11 +208,10 @@ the dedicated trusted desktop. For a constrained run, choose
 `workspace-write`; expect dependency downloads or writes outside the run
 directory to fail unless separately provisioned.
 
-Neither backend has a runner-level dollar cap: the runner passes Claude no
-`--max-budget-usd`, and Codex has no equivalent. Spending is bounded by the
-compute profile (a paid preset carries the run's budget), the experiment cap,
-the retry cap and the run timeout. If you need a strict monetary limit, set a
-spending limit on the provider account or project.
+The [experiment spending allowance](#compute-profile-hardware-agnostic) covers
+purchases made for experiments. Orchestration uses the selected Claude or Codex
+login. The runner passes Claude no `--max-budget-usd` for its own sessions,
+and Codex has no equivalent.
 
 ### Operational overrides
 
@@ -267,19 +266,23 @@ The runner resolves `RESEARCHER_COMPUTE_PROFILE` (default in
 limitations are fixable now vs future work. The value is one of:
 
 - **a preset**, the name of a file in `config/compute-profiles/` (any case):
-  `local` is the local GPU, with no paid compute; `modal` and `lambda` are paid
-  cloud GPUs on the account each names, with a budget for the whole run and the
-  rules for spending it, which both take from `config/paid-compute.md`;
+  `local` prefers the local GPU and permits paid model services and cloud
+  compute within the experiment allowance. Cloud launches follow the account
+  restrictions and resource registration rules in the `modal` or `lambda` preset.
+  The `modal` and `lambda` presets select those cloud GPUs directly;
 - **`mats`**, the MATS Slurm cluster, not recommended for new work
   ([COMPUTE-MATS.md](COMPUTE-MATS.md)); it also sets `RESEARCHER_JOB_WAIT_CMD`;
 - **profile text** of more than one word, used as the profile itself. A single
   word that names no preset is taken for a misspelt one: the runner exits 2 and
   lists the presets.
 
-A paid preset needs `RESEARCHER_COMPUTE_BUDGET_USD`, the budget in whole US
-dollars, which the runner puts into its text; without it, or with a budget for
-a profile that takes none, the runner exits 2. `scripts/config.sh
---compute-profile VALUE` prints the profile a value resolves to (not `mats`).
+`RESEARCHER_COMPUTE_BUDGET_USD` is the total allowance for paid experiment
+APIs, models and compute, in whole US dollars. New autonomous studies receive
+the deployment default of $100. Set it to `0` for a free run. Selecting
+`modal` or `lambda` requires a positive allowance. A custom profile can
+restrict services further. The standalone interactive helper
+`scripts/config.sh --compute-profile VALUE` uses only the allowance explicitly
+supplied to it.
 
 ```bash
 RESEARCHER_COMPUTE_PROFILE=lambda RESEARCHER_COMPUTE_BUDGET_USD=40 ./scripts/researcher-cron.sh
@@ -321,6 +324,10 @@ accepted change and adds it to `changes`; it refuses any other one, naming the
 setting, and exits 2. A run that predates `run-config.json` keeps the
 backend in its `state.md` and takes its other settings from the launch that
 first resumes it, which then records them.
+
+An unchanged resume retains the compute profile text used in methods review. A
+run with no recorded experiment allowance keeps a zero allowance until an
+operator with authority to change run settings supplies one.
 
 ### A run stopped at a review cap by a former rule
 
@@ -411,8 +418,8 @@ never fails a step.
 - **Read-only outside run dir**: the agent can search `RESEARCHER_CODE_SEARCH_DIR` but never modifies other repos
 - **Provider permissions**: autonomous Claude and Codex runs are intentionally
   non-interactive; review the sandbox settings above before enabling cron
-- **Cost control**: the compute profile, the experiment cap, the retry cap and
-  the timeout; neither backend has a runner-level dollar cap
+- **Cost control**: the [experiment allowance](#compute-profile-hardware-agnostic),
+  compute profile, experiment and retry caps, and timeout govern the run.
 
 ## GitHub Integration
 
@@ -465,7 +472,7 @@ never fails a step.
 |------|---------|
 | 0 | The run finished with outcome `complete` or `complete-local`, or there was nothing to do (no queued idea, the GPU is busy, another run holds the lock) |
 | 1 | An error stopped the runner; the log says which (e.g. `state.md` could not be written, the picked issue could not be re-read before claiming it, `nvidia-smi` failed) |
-| 2 | A setting or request is invalid (e.g. `RESEARCHER_BACKEND`, a numeric setting that is not a whole number without leading zeros, or is 0 where it must be at least 1, a malformed `config/researcher.env` or a key missing from it, a paid compute profile without a budget, a resume that changes a saved setting without leave, a `RESEARCHER_RUN_DIR` that is not resumable, a `RESEARCHER_CLAUDE_LOGIN` that cannot be looked up, does not run the model the launch sets, or is set by the launch of a Codex run) |
+| 2 | A setting or request is invalid (e.g. `RESEARCHER_BACKEND`, a numeric setting that is not a whole number without leading zeros, or is 0 where it must be at least 1, a malformed `config/researcher.env` or a key missing from it, a cloud GPU preset without a positive budget, a resume that changes a saved setting without leave, a `RESEARCHER_RUN_DIR` that is not resumable, a `RESEARCHER_CLAUDE_LOGIN` that cannot be looked up, does not run the model the launch sets, or is set by the launch of a Codex run) |
 | 3 | Paused (provider limit or guard); resumable, nothing published |
 | 4 | Finished without a usable result; the outcome table above says which |
 | 5 | Finished with a usable result, but a deliverable failed: `run-outcome.json`, the email, the issue comment or the issue labels (the log names which; the others are still attempted). A paused or unusable run exits 3 or 4 even then; `undelivered:` in `state.md` names the failed deliverables (or `none`) whatever the exit code |

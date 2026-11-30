@@ -1741,13 +1741,13 @@ assert_grep "is not RESEARCHER_KEY=value" "${CASE_DIR}/kb.out"
 # 22c. RESEARCHER_COMPUTE_PROFILE names a preset in config/compute-profiles/
 #      (any case), or mats, or is the profile text itself, which has more than
 #      one word: a single word that names no preset is a misspelt preset and
-#      exits 2. A paid preset gets the shared paid-compute rules and needs
-#      RESEARCHER_COMPUTE_BUDGET_USD, which goes into its text; a budget for a
-#      profile that takes none, or one that is not whole dollars, exits 2.
+#      exits 2. New autonomous runs get the configured shared allowance for
+#      experimental services. Interactive local runs and old, unfunded runs
+#      keep a zero allowance; a custom profile retains its restrictions.
 # =============================================================================
 new_case presets
-run_researcher RESEARCHER_COMPUTE_PROFILE=modal -- "Ignored topic"
-assert_eq "$RC" "2" "exit code (paid preset, no budget)"
+run_researcher RESEARCHER_COMPUTE_PROFILE=modal RESEARCHER_COMPUTE_BUDGET_USD=0 -- "Ignored topic"
+assert_eq "$RC" "2" "exit code (cloud GPU with zero budget)"
 assert_grep "ERROR: the modal compute profile is paid: set RESEARCHER_COMPUTE_BUDGET_USD" "${CASE_DIR}/stdout.log"
 assert_no_run_created
 run_researcher RESEARCHER_COMPUTE_PROFILE=lamda RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Ignored topic"
@@ -1774,12 +1774,11 @@ RC=$?
 set -e
 assert_eq "$RC" "2" "exit code (config.sh, paid preset without a budget)"
 assert_grep "the lambda compute profile is paid" "${CASE_DIR}/nobudget.txt"
-run_researcher RESEARCHER_COMPUTE_PROFILE=local RESEARCHER_COMPUTE_BUDGET_USD=40 -- "Ignored topic"
-assert_eq "$RC" "2" "exit code (budget for a free preset)"
-assert_grep "ERROR: RESEARCHER_COMPUTE_BUDGET_USD is set, but the local compute profile takes no budget" "${CASE_DIR}/stdout.log"
+env -u RESEARCHER_COMPUTE_BUDGET_USD "${REPO_DIR}/scripts/config.sh" --compute-profile local > "${CASE_DIR}/local-interactive.txt"
+assert_grep '0 US dollars' "${CASE_DIR}/local-interactive.txt"
 run_researcher RESEARCHER_COMPUTE_PROFILE=lambda RESEARCHER_COMPUTE_BUDGET_USD=12.50 -- "Ignored topic"
 assert_eq "$RC" "2" "exit code (budget not in whole dollars)"
-assert_grep "RESEARCHER_COMPUTE_BUDGET_USD must be a whole number of at least 1, got '12.50'" "${CASE_DIR}/stdout.log"
+assert_grep "RESEARCHER_COMPUTE_BUDGET_USD must be a whole number of US dollars \(0 or more, no leading zeros\), got '12.50'" "${CASE_DIR}/stdout.log"
 run_researcher RESEARCHER_COMPUTE_PROFILE=Lambda RESEARCHER_COMPUTE_BUDGET_USD=40 \
     RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Lambda preset"
 [ "$RC" = 0 ] || { cat "${CASE_DIR}/stdout.log"; fail "exit $RC"; }
@@ -1791,6 +1790,49 @@ run_researcher "RESEARCHER_COMPUTE_PROFILE=Two CPU cores, no GPU" RESEARCHER_SKI
 [ "$RC" = 0 ] || { cat "${CASE_DIR}/stdout.log"; fail "exit $RC"; }
 assert_grep "compute profile: custom;" "${CASE_DIR}/stdout.log"
 assert_grep '^compute_profile: "Two CPU cores, no GPU"$' "$(ls -d "$OUT"/*-literal-profile)/state.md"
+
+
+# A new autonomous study on the desktop can use paid model calls without
+# another approval. An explicit zero keeps other studies free.
+new_case expense-allowance
+run_researcher RESEARCHER_OWNER=test-owner MOCK_LIMIT_AT_STEP=1 -- "Model grading"
+assert_eq "$RC" "3" "new study reached the first workflow step"
+RUN=$(ls -d "$OUT"/*-model-grading)
+assert_eq "$(jq -r .settings.RESEARCHER_COMPUTE_BUDGET_USD "$RUN/run-config.json")" "100" "default allowance"
+assert_grep '^compute_profile: "Local NVIDIA RTX 3090.*100 US dollars' "$RUN/state.md"
+
+# The saved rendered hardware profile participates in the scientific approval
+# digest. An unchanged resume preserves its bytes even when the preset evolves.
+OLD_PROFILE='Local device with its original private measurement configuration.'
+jq --arg profile "$OLD_PROFILE" '.settings.RESEARCHER_COMPUTE_BUDGET_USD = null | .resolved.compute_profile = $profile' \
+    "$RUN/run-config.json" > "$RUN/old-config.json"
+mv "$RUN/old-config.json" "$RUN/run-config.json"
+sed -i "s/^compute_profile:.*/compute_profile: \"$OLD_PROFILE\"/" "$RUN/state.md"
+run_researcher "RESEARCHER_RUN_DIR=$RUN" MOCK_LIMIT_AT_STEP=2
+assert_eq "$RC" "3" "resume with the historical unfunded allowance"
+assert_eq "$(jq -r '.settings.RESEARCHER_COMPUTE_BUDGET_USD // "0"' "$RUN/run-config.json")" "0" "old null allowance"
+assert_eq "$(field compute_profile "$RUN")" "$OLD_PROFILE" "unchanged bound profile"
+
+run_researcher RESEARCHER_OWNER=test-owner "RESEARCHER_RUN_DIR=$RUN" RESEARCHER_COMPUTE_BUDGET_USD=25 MOCK_LIMIT_AT_STEP=3
+assert_eq "$RC" "3" "owner can fund the active run"
+assert_grep '^compute_profile: "Local NVIDIA RTX 3090.*25 US dollars' "$RUN/state.md"
+assert_eq "$(jq -r '.changes[-1].setting' "$RUN/run-config.json")" "RESEARCHER_COMPUTE_BUDGET_USD" "record funded amendment"
+
+new_case zero-allowance
+run_researcher RESEARCHER_COMPUTE_BUDGET_USD=0 MOCK_LIMIT_AT_STEP=1 -- "Offline study"
+assert_eq "$RC" "3" "new unfunded local study"
+RUN=$(ls -d "$OUT"/*-offline-study)
+assert_eq "$(jq -r .settings.RESEARCHER_COMPUTE_BUDGET_USD "$RUN/run-config.json")" "0" "explicit zero"
+assert_grep '^compute_profile: "Local NVIDIA RTX 3090.*0 US dollars' "$RUN/state.md"
+
+new_case legacy-allowance
+write_run legacy-study 2 clarified
+RUN="$OUT/legacy-study"
+sed -i '2i compute_profile: "An existing study limited to a CPU."' "$RUN/state.md"
+run_researcher "RESEARCHER_RUN_DIR=$RUN" MOCK_LIMIT_AT_STEP=3
+assert_eq "$RC" "3" "resume a run predating saved settings"
+assert_eq "$(jq -r '.settings.RESEARCHER_COMPUTE_BUDGET_USD // "0"' "$RUN/run-config.json")" "0" "historical allowance"
+assert_eq "$(field compute_profile "$RUN")" "An existing study limited to a CPU." "preserved historical hardware"
 
 # =============================================================================
 # 22d. A run records the settings it starts with in run-config.json. A resumed

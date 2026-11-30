@@ -130,19 +130,21 @@ resolve_compute_profile() {
     fi
 }
 
-# apply_compute_budget: puts RESEARCHER_COMPUTE_BUDGET_USD in place of
-# {{budget_usd}} in COMPUTE_PROFILE. Returns 2, saying why on stderr, when a
-# profile with the placeholder (a paid one) has no budget, or one without it has.
+# Apply the run's shared allowance to a preset while preserving a custom
+# profile's independent restrictions. Interactive callers supply the allowance
+# explicitly. A cloud GPU preset requires a positive allowance.
 apply_compute_budget() {
+    local budget=${RESEARCHER_COMPUTE_BUDGET_USD:-0}
+    if ! [[ "$budget" =~ ^(0|[1-9][0-9]*)$ ]]; then
+        echo "ERROR: RESEARCHER_COMPUTE_BUDGET_USD must be a whole number of US dollars (0 or more, no leading zeros), got '${budget}'." >&2
+        return 2
+    fi
     if [[ "$COMPUTE_PROFILE" == *"{{budget_usd}}"* ]]; then
-        if [ -z "${RESEARCHER_COMPUTE_BUDGET_USD:-}" ]; then
-            echo "ERROR: the ${COMPUTE_PROFILE_NAME} compute profile is paid: set RESEARCHER_COMPUTE_BUDGET_USD to the budget for the whole run, in US dollars." >&2
+        if [ "$budget" = 0 ] && [ "$COMPUTE_PROFILE_NAME" != local ]; then
+            echo "ERROR: the ${COMPUTE_PROFILE_NAME} compute profile is paid: set RESEARCHER_COMPUTE_BUDGET_USD to a positive allowance for the whole run, in US dollars." >&2
             return 2
         fi
-        COMPUTE_PROFILE="${COMPUTE_PROFILE//"{{budget_usd}}"/"$RESEARCHER_COMPUTE_BUDGET_USD"}"
-    elif [ -n "${RESEARCHER_COMPUTE_BUDGET_USD:-}" ]; then
-        echo "ERROR: RESEARCHER_COMPUTE_BUDGET_USD is set, but the ${COMPUTE_PROFILE_NAME} compute profile takes no budget." >&2
-        return 2
+        COMPUTE_PROFILE="${COMPUTE_PROFILE//"{{budget_usd}}"/"$budget"}"
     fi
 }
 

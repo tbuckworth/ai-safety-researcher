@@ -172,7 +172,7 @@ Do this yourself; no agent needed.
 If comparisons may proceed independently, record each comparison's earlier
 prerequisites in `methods-dependencies.json` as described in WORKFLOW.md.
 
-Follow Step 6 of `${CLAUDE_PLUGIN_ROOT}/docs/WORKFLOW.md`. Write the concrete ordered plan files. As hub, call `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" plan RUN`. Read the three independent reviews and answer their open blocking findings as WORKFLOW.md's Review Ledger describes. Record design-time limitation triage and the revision. Re-review an edited plan, up to the round cap; when `plan` exits 5, go to Step 7 with the revision it prints, first restoring any file edited since that round from the `methods` of `reviews/plan/<revision>.json`.
+Follow Step 6 of `${CLAUDE_PLUGIN_ROOT}/docs/WORKFLOW.md`: check each tool for real first, then write the ordered plan files, each holding only the science. As hub, call `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/methods_review.py" plan RUN`. Read the three independent reviews and answer their open blocking findings as WORKFLOW.md's Review Ledger describes. Record design-time limitation triage and the revision. Re-review an edited plan, up to the round cap; when `plan` exits 5, go to Step 7 with the revision it prints, first restoring any file edited since that round from the `methods` of `reviews/plan/<revision>.json`.
 
 ## Step 7: Present the methodology decision
 
@@ -202,7 +202,7 @@ For an explicit approval of that revision, run `python3 "${CLAUDE_PLUGIN_ROOT}/s
       Write results to: output/<run-id>/experiments/exp-NNN/results.md
       """)
       ```
-   c. Read results and `preflight.md`. A verdict of INCONCLUSIVE (or a PASS/FAIL next to a failed pre-flight check) means the pipeline could not answer the question; present it to the user that way, never as a negative result.
+   c. Read results and `preflight.md`. A verdict of INCONCLUSIVE (or a PASS/FAIL next to a failed pre-flight check) means the pipeline could not answer the question; present it to the user that way, never as a negative result. When it comes from an implementation problem rather than a quantity that cannot be measured, send it back once to fix and log the change (WORKFLOW.md Step 9, Fix and log) before presenting it.
 
 2. **On FAIL or INCONCLUSIVE** (if fail_fast_agreement is true):
    - Stop further experiments.

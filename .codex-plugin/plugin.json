@@ -1,6 +1,6 @@
 {
   "name": "researcher",
-  "version": "0.10.0+codex.20261130142000",
+  "version": "0.11.0+codex.20261130175513",
   "description": "Run Titus's structured AI-safety research workflow from literature search through results audit and paper writing.",
   "author": {
     "name": "Titus"

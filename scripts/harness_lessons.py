@@ -15,7 +15,7 @@ import subprocess
 import sys
 from uuid import uuid4
 
-from researcher_files import atomic_write, digest, file_digest, write_json
+from researcher_files import atomic_write, digest, file_digest, read_json, write_json
 
 
 def required(obj, field):
@@ -23,10 +23,6 @@ def required(obj, field):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field} requires non-empty text")
     return value.strip()
-
-
-def read_json(path):
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def record_name(row):

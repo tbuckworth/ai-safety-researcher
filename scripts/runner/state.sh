@@ -88,6 +88,9 @@ runtime_fields() {
         issue_number "${ISSUE_NUMBER:-none}" \
         compute_profile "$(yaml_quote "$COMPUTE_PROFILE")" \
         knowledge_base "$(yaml_quote "${KB_DIR:-none}")"
+    if [ -n "${AMENDMENT_ID:-}" ]; then
+        printf 'amendment_id\t%s\n' "$(yaml_quote "$AMENDMENT_ID")"
+    fi
     # The login's name is checked to be one plain word (use_claude_login); a
     # run without one has no agent_login, or none once a switch to Codex
     # dropped it (codex_without_claude_login).

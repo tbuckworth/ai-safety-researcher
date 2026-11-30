@@ -222,6 +222,10 @@ case "$step" in
         echo '["exp-001"]' > "${run}/methods-order.json"
         [ -s "${run}/experiments/exp-001/plan.md" ] \
             || echo 'Paired comparison with a held-out test.' > "${run}/experiments/exp-001/plan.md"
+        if [ -s "${run}/methods-amendment.json" ]; then
+            echo 'Amended judge frozen before the disjoint confirmation data are opened.' >> "${run}/experiments/exp-001/plan.md"
+            echo 'Source new records and confirm no overlap with either scored set before opening the confirmation data.' > "${run}/fresh-lockbox-plan.md"
+        fi
         python3 "$MOCK_REVIEW_HELPER" plan "$run"
         ;;
     8)
@@ -254,6 +258,10 @@ case "$step" in
         ;;
     9)
         touch "${run}/experiments/exp-001/started"
+        if [ -s "${run}/methods-amendment.json" ]; then
+            echo 'Frozen judge before opening fresh confirmation records unrelated to either scored set.' \
+                > "${run}/experiments/exp-001/lockbox-provenance.md"
+        fi
         ;;
     11)
         echo '{"figures":[],"reason":"Text-only mock report."}' > "${run}/review-figures.json"

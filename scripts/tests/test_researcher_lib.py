@@ -646,6 +646,13 @@ class RunConfigTest(unittest.TestCase):
             self.resume({"RESEARCHER_BACKEND": "codex", "RESEARCHER_COMPUTE_PROFILE": "local"},
                         backend_switch_allowed=True)
 
+    def test_funding_a_run_predating_the_budget_setting_requires_its_owner(self):
+        budget = "RESEARCHER_COMPUTE_BUDGET_USD"
+        with self.assertRaises(lib.SettingChangeRefused):
+            self.resume({budget: "90"})
+        _, changes = self.resume({budget: "90"}, change_allowed_by="the run owner")
+        self.assertEqual(changes, [{"setting": budget, "from": None, "to": "90", "accepted_by": "the run owner"}])
+
     def test_an_older_run_has_only_its_backend_saved(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(Path(tmp), "older", agent_backend="codex", compute_profile='"Local GPU"')
@@ -668,6 +675,13 @@ class RunConfigTest(unittest.TestCase):
         self.assertEqual(second["resolved"], {"model": "n"})
         self.assertEqual([launch["timeout_seconds"] for launch in second["launches"]], [60, 90])
         self.assertEqual(second["changes"], [change])
+
+    def test_old_unfunded_budget_accepts_explicit_zero_without_owner_override(self):
+        budget = "RESEARCHER_COMPUTE_BUDGET_USD"
+        self.assertEqual(lib.resume_settings({budget: None}, {budget: "0"}, change_allowed_by=None,
+                                             backend_switch_allowed=False), ({}, []))
+        with self.assertRaises(lib.SettingChangeRefused):
+            lib.resume_settings({budget: None}, {budget: "1"}, change_allowed_by=None, backend_switch_allowed=False)
 
     def test_resume_settings_cli(self):
         with tempfile.TemporaryDirectory() as tmp:

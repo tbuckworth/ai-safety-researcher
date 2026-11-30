@@ -48,7 +48,12 @@ prepare_local_repo() {
     grep -qxF '/.repo_url' "$exclude" 2>/dev/null \
         || printf '%s\n' '/.repo_url' '/.publish_repo' '/.publish_branch' '/run-outcome.json' '*.runtime.tmp' >> "$exclude"
     grep -qxF '/.harness/' "$exclude" 2>/dev/null || printf '%s\n' '/.harness/' >> "$exclude"
+    grep -qxF '/.experiment-spend.lock' "$exclude" 2>/dev/null || printf '%s\n' '/.experiment-spend.lock' >> "$exclude"
     grep -qxF '/.methods-review.lock' "$exclude" 2>/dev/null || printf '%s\n' '/.methods-review.lock' >> "$exclude"
+    if ! grep -qxF '/.amendment-run.lock' "$exclude" 2>/dev/null; then
+        printf '%s\n' '/.amendment-run.lock' '/.methods-amendment.lock' '/.methods-amendment-pending' \
+            '/superseded/amendment-*/.email-*' '/superseded/amendment-*/email-*' >> "$exclude"
+    fi
     grep -qxF '/.email-sent' "$exclude" 2>/dev/null || printf '%s\n' '/.email-sent' >> "$exclude"
 }
 
@@ -422,11 +427,47 @@ COMMITEOF
     cd "$REPO_DIR" || return 1
 }
 
+publish_amended_branch() {
+    local url="$1" repo branch link_path="" mode=all
+    repo=$(repo_path_of "$url")
+    branch=$(repo_url_branch "$url")
+    if [ -n "$branch" ]; then
+        link_path="/tree/$branch"
+    else
+        branch=main
+    fi
+    REPO_BRANCH="$branch"
+    if is_followup_run; then
+        mode=overlay
+    fi
+    if ! [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || ! git check-ref-format "refs/heads/$branch"; then
+        publish_fail "invalid original amendment publication target"
+        return 1
+    fi
+    require_visibility "$repo" "publish the amendment by hand" || return 1
+    cd "$RUN_DIR" || return 1
+    prepare_local_repo "$branch" "$(git_remote_for "$repo")"
+    if ! git ls-remote --exit-code origin "refs/heads/${branch}" >/dev/null 2>&1; then
+        publish_fail "original amendment branch ${repo}/${branch} is unavailable"
+    elif ! git rev-parse -q --verify HEAD >/dev/null \
+        && ! { git fetch -q origin "$branch" && git reset -q --mixed FETCH_HEAD; }; then
+        publish_fail "could not recover the original amendment branch history"
+    else
+        write_run_readme
+        commit_and_push "$mode" "$branch" "$repo" "$link_path" "Prospective amendment: ${TOPIC_LINE}"
+    fi
+    cd "$REPO_DIR" || return 1
+}
+
 publish_run() {
     # A stale link from an earlier attempt must never outlive a failed one.
     rm -f "${RUN_DIR}/.repo_url"
     check_free_space || return 0
-    if continues_prior_repo; then
+    local amendment="${AMENDMENT_ID:-}" history
+    history="${RUN_DIR}/superseded/amendment-${amendment}"
+    if [[ "$amendment" =~ ^[a-z0-9][a-z0-9_-]{0,59}$ ]] && [ -s "${history}/.repo_url" ]; then
+        publish_amended_branch "$(cat "${history}/.repo_url")"
+    elif continues_prior_repo; then
         publish_followup
     else
         publish_new_repo

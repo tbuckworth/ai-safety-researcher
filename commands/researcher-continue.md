@@ -119,9 +119,9 @@ Once the user picks a direction:
      with only the expanded text in `state.md`), ask which preset to use.
    - If the chosen next step needs more than the prior profile provided, say so
      and name the profile it actually needs.
-   - A paid preset also needs `RESEARCHER_COMPUTE_BUDGET_USD` (the runner exits 2
-     without it): ask the user for the budget, offering the prior run's, and add
-     it to the command.
+   - New autonomous runs have a configured experiment allowance. Carry forward
+     any budget the user specified for the follow-up as `RESEARCHER_COMPUTE_BUDGET_USD`.
+     Paid work within that amount needs no further spending approval.
 
    Then run the runner in a `tmux` session, since it runs for hours, with the
    runner checkout as above:

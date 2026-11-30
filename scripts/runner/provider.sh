@@ -241,6 +241,7 @@ render_command() {
 build_step_prompt() {
     local step="$1" retained_data_only="$2"
     build_runtime_header
+    printf '%s\n' "- Paid experiment allowance within the compute profile, for the whole run: ${RESEARCHER_COMPUTE_BUDGET_USD:-0} US dollars. Read agents/experiment.md and check spend with python3 \"${REPO_DIR}/scripts/experiment_spend.py\" \"${RUN_DIR}\" status."
     if [ "$retained_data_only" = true ]; then
         printf '\n%s\n' '- Audit mode: retained data only (prospective methods approval could not be verified).'
     fi

@@ -59,7 +59,7 @@ for setting in RESEARCHER_TIMEOUT_HOURS RESEARCHER_TIMEOUT_SECONDS RESEARCHER_RE
     fi
 done
 for setting in RESEARCHER_MAX_FILE_MB RESEARCHER_STEP_ATTEMPTS RESEARCHER_JOB_WAIT_CMD_TIMEOUT_SECONDS \
-    RESEARCHER_JOB_WAIT_POLL_SECONDS RESEARCHER_CODEX_MAX_SUBAGENTS RESEARCHER_COMPUTE_BUDGET_USD \
+    RESEARCHER_JOB_WAIT_POLL_SECONDS RESEARCHER_CODEX_MAX_SUBAGENTS \
     RESEARCHER_MAX_EXPERIMENTS RESEARCHER_EXPERIMENT_MINUTES RESEARCHER_MAX_AUDIT_ROUNDS \
     RESEARCHER_MAX_REVIEW_ROUNDS; do
     if [ -n "${!setting:-}" ] && ! [[ "${!setting}" =~ ^[1-9][0-9]*$ ]]; then
@@ -140,6 +140,7 @@ GH_STDERR_FILE="${LOG_DIR}/.gh-stderr.$$"
 # RESEARCHER_OWNER marks the runs it creates (owner: in state.md), and a run
 # with an owner is only ever resumed by that owner or through RESEARCHER_RUN_DIR.
 PIN_RUN_DIR="${RESEARCHER_RUN_DIR:-}"
+AMENDMENT_FILE="${RESEARCHER_AMENDMENT_FILE:-}"
 NO_RESUME="${RESEARCHER_NO_RESUME:-false}"
 RUN_OWNER="${RESEARCHER_OWNER:-}"
 case "$RUN_OWNER" in
@@ -188,6 +189,11 @@ RUN_SETTINGS_LIST=$(python3 "$LIB" run-settings)
 mapfile -t RUN_SETTINGS <<< "$RUN_SETTINGS_LIST"
 ALLOW_CONFIG_CHANGE="${RESEARCHER_ALLOW_CONFIG_CHANGE:-false}"
 ALLOW_BACKEND_SWITCH="${RESEARCHER_ALLOW_BACKEND_SWITCH:-false}"
+if [ -n "$AMENDMENT_FILE" ] && { [ -z "$PIN_RUN_DIR" ] || [ -n "$TOPIC" ] \
+        || [ -n "${RESEARCHER_ISSUE:-}" ] || is_true "$NO_RESUME"; }; then
+    log "ERROR: RESEARCHER_AMENDMENT_FILE requires an exact RESEARCHER_RUN_DIR and no new topic or issue." >&2
+    exit 2
+fi
 # The accepted changes, a JSON list, which write_run_config records.
 RUN_CONFIG_CHANGES="[]"
 IN_PROGRESS=""
@@ -198,6 +204,11 @@ elif ! is_true "$NO_RESUME"; then
 fi
 if [ -n "$IN_PROGRESS" ]; then
     restore_run_settings "$IN_PROGRESS"
+    # A run without a saved allowance predates the funded default. Only an
+    # explicit amount in its resume command can give it new spending authority.
+    if ! setting_restored RESEARCHER_COMPUTE_BUDGET_USD && ! given_by_launch RESEARCHER_COMPUTE_BUDGET_USD; then
+        RESEARCHER_COMPUTE_BUDGET_USD=0
+    fi
 fi
 
 # The limits the steps keep to (runtime_limits). The step ends the audit loop at
@@ -235,8 +246,8 @@ HOST_ALIAS=$(resolve_host_alias) || exit 2
 # future work. RESEARCHER_COMPUTE_PROFILE is `mats`, the text below (not
 # recommended for new work), or anything resolve_compute_profile
 # (scripts/config.sh) takes: a preset in config/compute-profiles/, or profile
-# text. apply_compute_budget then requires RESEARCHER_COMPUTE_BUDGET_USD for a
-# paid profile and puts it in the text.
+# text. apply_compute_budget validates the allowance and expands it in the
+# profile text.
 # The text's "30 min" and "Max 5 experiments" are not the configured limits
 # (RESEARCHER_EXPERIMENT_MINUTES, RESEARCHER_MAX_EXPERIMENTS): the runtime header
 # gives every step those, and they win. The line stays byte-for-byte as it is:
@@ -261,6 +272,23 @@ case "$RESEARCHER_COMPUTE_PROFILE" in
         ;;
 esac
 apply_compute_budget || exit 2
+
+# The rendered profile forms part of the approved methods. Reuse its saved
+# bytes when the settings are unchanged, including an explicit repeat of both.
+if [ -n "$IN_PROGRESS" ]; then
+    saved_profile=""
+    if [ -f "${IN_PROGRESS}/run-config.json" ]; then
+        saved_profile=$(jq -r --arg profile "$RESEARCHER_COMPUTE_PROFILE" --arg budget "${RESEARCHER_COMPUTE_BUDGET_USD:-0}" '
+            select(.settings.RESEARCHER_COMPUTE_PROFILE == $profile and
+                   (.settings.RESEARCHER_COMPUTE_BUDGET_USD // "0") == $budget)
+            | .resolved.compute_profile | if type == "string" and length > 0 then .
+                                           else error("run-config.json lacks a saved compute profile") end
+        ' "${IN_PROGRESS}/run-config.json") || exit 2
+    elif ! given_by_launch RESEARCHER_COMPUTE_PROFILE && ! given_by_launch RESEARCHER_COMPUTE_BUDGET_USD; then
+        saved_profile=$(state_field "${IN_PROGRESS}/state.md" compute_profile) || exit 2
+    fi
+    if [ -n "$saved_profile" ]; then COMPUTE_PROFILE="$saved_profile"; fi
+fi
 
 # Global research knowledge base (the compounding wiki). Optional: a run works
 # identically without one. Set RESEARCHER_KB_DIR=none to disable explicitly, or
@@ -411,13 +439,39 @@ else
     pick_issue
     create_run_dir
 fi
+if [ -n "$AMENDMENT_FILE" ] || [ -f "${RUN_DIR}/methods-amendment.json" ]; then
+    exec {AMENDMENT_LOCK}>>"${RUN_DIR}/.amendment-run.lock"
+    if ! flock -n "$AMENDMENT_LOCK"; then
+        log "ERROR: another launch is handling this methods amendment." >&2
+        exit 2
+    fi
+fi
+if [ -n "$AMENDMENT_FILE" ]; then
+    if [ "$(get_status)" = complete ]; then
+        AMEND_HOLD=$(guard_hold)
+        if [ -n "$AMEND_HOLD" ] || ! AMEND_JOBS=$(outstanding_jobs) || [ -n "${AMEND_JOBS// /}" ]; then
+            log "ERROR: amendment deferred by the run guard or outstanding jobs." >&2
+            exit 2
+        fi
+    fi
+    python3 "${SCRIPT_DIR}/methods_amendment.py" "$RUN_DIR" "$AMENDMENT_FILE" || exit 2
+fi
 write_run_config
+if [ -n "$AMENDMENT_FILE" ]; then
+    python3 "${SCRIPT_DIR}/methods_amendment.py" "$RUN_DIR" "$AMENDMENT_FILE" --activate || exit 2
+fi
+AMENDMENT_ID=$(state_field "${RUN_DIR}/state.md" amendment_id)
 
 # A resumed run that an older rule stopped at a review cap goes on under the
 # current one: a methods-stop.md that only the approver's former one-revision
 # limit wrote is superseded (the run re-enters Step 8), and a draft Step 11 held
 # at the final reader's round cap is released (docs/AUTONOMOUS.md, Resuming a run).
 if [ -n "$IN_PROGRESS" ]; then
+    # A new review must see the launch settings that the runner will preserve
+    # after the step. The amendment archive already contains the prior settings.
+    if [ -n "$AMENDMENT_ID" ] || [ "$RUN_CONFIG_CHANGES" != "[]" ]; then
+        ensure_runtime_state || { log "ERROR: could not restore run settings to state.md before resuming."; exit 1; }
+    fi
     REOPEN_RC=0
     reopen_declined_methods || REOPEN_RC=$?
     case "$REOPEN_RC" in

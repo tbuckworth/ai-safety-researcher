@@ -686,6 +686,10 @@ class ReviewTest(unittest.TestCase):
         self.invoke("plan", code=1)  # The reviewed lockbox protocol is required.
         self.write("fresh-lockbox-plan.md", "Source an independent set and check it against both scored sets.")
         criteria = (self.run / "success-criteria.md").read_text()
+        archived_criteria = self.run / "superseded/amendment-amended-judge/success-criteria.md"
+        archived_criteria.unlink()
+        self.invoke("plan", code=1)  # A missing baseline cannot authorize new work.
+        archived_criteria.write_text(criteria)
         self.write("success-criteria.md", "A lower threshold.")
         self.invoke("plan", code=1)
         self.write("success-criteria.md", criteria)
@@ -696,6 +700,8 @@ class ReviewTest(unittest.TestCase):
         (target / "started").unlink()
         self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="1", DECISION="revise")
         self.invoke("approve-auto", code=5)
+        self.assertIn("Only affirmative approval authorizes amended execution.", self.records()[-1]["prompt"])
+        self.assertNotIn("the experiments run on this revision", self.records()[-1]["prompt"])
         self.invoke("verify", code=5)
         self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
         self.invoke("evidence", code=1)

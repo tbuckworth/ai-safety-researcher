@@ -168,7 +168,9 @@ def packet(run: Path, phase: str) -> Packet:
             if experiment not in order or (run / plan).read_bytes() == previous.read_bytes():
                 raise ValueError("the amended prerequisite needs a revised plan")
             original_criteria = history / "success-criteria.md"
-            if original_criteria.is_file() and original_criteria.read_bytes() != (run / "success-criteria.md").read_bytes():
+            if not original_criteria.is_file():
+                raise ValueError("the archived original success criteria are missing")
+            if original_criteria.read_bytes() != (run / "success-criteria.md").read_bytes():
                 raise ValueError("a methods amendment must retain the original success criteria")
             required.extend([REQUEST, "fresh-lockbox-plan.md"])
         optional.extend(["literature/synthesis.md", "novelty-assessment.md", "challenge/kb-lessons.md"])
@@ -358,7 +360,10 @@ def commission(stage: str, actor: str, run: Path, p: Packet, config: ReviewSetti
     if stage in CAPPED_STAGES:
         header += f" Round {in_cycle} of at most {config.max_rounds} in this review cycle."
         if stage in LAST_ROUND and in_cycle >= config.max_rounds:
-            header += " " + LAST_ROUND[stage]
+            if stage == "approval" and REQUEST in p.documents:
+                header += " This is the last approval round. Only affirmative approval authorizes amended execution."
+            else:
+                header += " " + LAST_ROUND[stage]
     context = [header]
     settled_elsewhere = []
     for name in CONTEXT_STAGES[stage]:

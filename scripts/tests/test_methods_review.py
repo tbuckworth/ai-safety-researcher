@@ -198,6 +198,57 @@ class ReviewTest(unittest.TestCase):
         self.invoke("evidence")
         self.assertIn("Verified prospective dispatch for exp-f01", self.records()[-1]["prompt"])
 
+    def test_check_methods_brief_before_asking_for_approval(self):
+        brief = ("Should the new wording change the score? See [the methods](method-spec.md).\n"
+                 "## exp-f01\nSubject sees: Choose the larger number, 17 or 71.\n"
+                 "Counted: Fraction choosing 71.\n"
+                 "## exp-f02\nSubject sees: Choose the larger number, 19 or 91.\n"
+                 "Counted: Fraction choosing 91 on the held-out split.\n")
+        invalid = [
+            (brief.replace("Subject sees: Choose the larger number, 19 or 91.", "Subject sees:"), "exp-f02"),
+            (brief.split("## exp-f02")[0], "exp-f02"),
+            (brief + "\n" + (self.run / "experiments/exp-f01/plan.md").read_text(), "exp-f01/plan.md"),
+            (brief + "\n" + (self.run / "method-spec.md").read_text(), "method-spec.md"),
+            (brief + "Full text of the protocol. " * 1000, "words"),
+        ]
+        self.write("methods-brief.md", brief)
+        self.invoke("check-brief")
+        for draft, message in invalid:
+            with self.subTest(message=message):
+                self.write("methods-brief.md", draft)
+                proc = subprocess.run([sys.executable, SCRIPT, "check-brief", self.run],
+                                      env=self.env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn(message, proc.stderr)
+        self.assertFalse(self.records())
+
+    def test_check_methods_brief_for_studies_without_subjects(self):
+        examples = (
+            ("document", 'Document row: clause="delivery within 30 days", code="deadline".',
+             "Agreement between two independent document coders."),
+            ("observation", "Observation: arrival=09:00, service_started=09:04.",
+             "Median waiting time in minutes."),
+            ("simulation", "Simulation input: arrival_rate=2/min, service_rate=3/min, seed=17.",
+             "Mean queue length over the simulated hour."),
+        )
+        for kind, example, measurement in examples:
+            for example_label, measurement_label in (
+                    ("Example", "Measured"), ("Example", "Counted"), ("Subject sees", "Measured")):
+                with self.subTest(kind=kind, labels=(example_label, measurement_label)):
+                    blocks = [f"## {experiment}\n{example_label}: {example}\n"
+                              f"{measurement_label}: {measurement}\n"
+                              for experiment in ("exp-f01", "exp-f02")]
+                    brief = ("Which comparison changes the decision? See [the methods](method-spec.md).\n"
+                             + "".join(blocks))
+                    self.write("methods-brief.md", brief)
+                    self.invoke("check-brief")
+                    for block in blocks:
+                        for line in (f"{example_label}: {example}", f"{measurement_label}: {measurement}"):
+                            empty = block.replace(line, line.split(":", 1)[0] + ":")
+                            self.write("methods-brief.md", brief.replace(block, empty))
+                            self.invoke("check-brief", code=1)
+        self.assertFalse(self.records())
+
     def test_independent_plan_reviews_and_bound_auto_approval(self):
         self.invoke("verify", code=1)
         self.invoke("approve-auto", code=1)

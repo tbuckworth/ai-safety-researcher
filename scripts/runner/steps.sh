@@ -156,6 +156,90 @@ set_review_hold() {
     set_state_field last_pause_reason "$(yaml_quote "$1")"
 }
 
+reopen_declined_methods() {
+    # On a resume: a methods-stop.md that only the automatic approver's former
+    # one-revision limit wrote (methods_review.py reopen-declined decides, and
+    # moves it and the deliverables written after it into superseded/<time>/)
+    # no longer stands: the run re-enters Step 8, which takes the approver's last
+    # decision under the current rule (docs/AUTONOMOUS.md, Resuming a run).
+    # Returns 0 when it reopened the run, 1 when the stop stands or there is
+    # none, and 2, after logging why, when the check failed: the run is then
+    # left as it was, since resuming it under the former stop is what this
+    # check is for.
+    local out
+    [ -f "${RUN_DIR}/methods-stop.md" ] || return 1
+    if ! out=$(review_run reopen-declined); then
+        log "ERROR: could not check whether methods-stop.md came only from the approver's former revision limit (the error is above). The run is left as it was; resume it once the check works."
+        return 2
+    fi
+    if [ "$(jq -r '.reopened' <<< "$out")" != true ]; then
+        log "methods-stop.md stands: $(jq -r '.why' <<< "$out")."
+        return 1
+    fi
+    log "Re-entering Step 8 under the current rule: $(jq -r '.reason' <<< "$out"). The superseded files are in $(jq -r '.moved_to' <<< "$out")."
+    set_state_field methods_reopened "$(yaml_quote "$(jq -r '"\(.reason); superseded files in \(.moved_to)"' <<< "$out")")"
+    set_state_field current_step 7
+    set_status methods_reopened
+    set_state_field review_hold '""'
+    set_state_field audit_round 0
+    set_state_field audit_exit_reason '""'
+}
+
+release_held_report() {
+    # On a resume: a run whose Step 11 held its draft at the final reader's round
+    # cap (the former rule set review_hold there) has finished Step 11 but for the
+    # release. When the current draft is the one the reader's last round read
+    # (verify-presentation exits 5), Step 11 is marked done, and the runner then
+    # releases that draft with its open blocking findings.
+    local rc=0
+    [ "$(get_current_step)" = "$AUDIT_STEP" ] && [ "$(get_status)" = audit_complete ] || return 0
+    review_run verify-presentation > /dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 5 ] || return 0
+    log "Step 11 held its draft at the final reader's round cap; under the current rule that draft is released with its open blocking findings."
+    set_state_field current_step "$REPORT_STEP"
+    set_status complete
+}
+
+release_at_review_cap() {
+    # After the final reader's check exited 5 (its round cap, blocking findings
+    # open): true when the current draft is the one its last round read
+    # (verify-presentation exits 5 as well; a review receipt recorded since, such
+    # as the release-time evidence round's, leaves it the draft the reader read),
+    # which an autonomous run releases with those findings listed, and the open
+    # ones of such a later review (record_cap_findings); false when the draft
+    # changed after that round, so that no reviewed draft is left to release.
+    local rc=0
+    review_run verify-presentation > /dev/null || rc=$?
+    [ "$rc" -eq 5 ] || return 1
+    log "The final reader reached its round cap with blocking findings open: releasing the draft it read, with those findings (and those of any review recorded since) listed in open-review-findings.md."
+}
+
+# shellcheck disable=SC2034 # CAP_NOTES is read by researcher-cron.sh (the outcome's notes).
+record_cap_findings() {
+    # Lists the blocking findings the run went past at a round cap (the
+    # automatic approver's, when the experiments ran on the revision it reviewed
+    # last; the final reader's, when its last draft was released; and those of any
+    # review recorded after the reader's last round, which it did not see, even
+    # when the reader approved at its cap) from
+    # methods_review.py cap-findings: in open-review-findings.md, in state.md
+    # (open_review_findings) and in CAP_NOTES, the outcome's notes, which the
+    # email and the issue comment carry. When the listing fails, the run goes on
+    # and CAP_NOTES says so instead.
+    local out ids
+    CAP_NOTES=()
+    if ! out=$(review_run cap-findings); then
+        log "ERROR: could not list the review findings left open at a round cap (the error is above)."
+        CAP_NOTES=("the review findings left open at a round cap could not be listed (methods_review.py cap-findings failed; see the run log)")
+        return 0
+    fi
+    [ -n "$(jq -r '.markdown' <<< "$out")" ] || return 0
+    jq -r '.markdown' <<< "$out" > "${RUN_DIR}/open-review-findings.md"
+    ids=$(jq -r '.ids | join(", ")' <<< "$out")
+    set_state_field open_review_findings "$(yaml_quote "$ids")"
+    mapfile -t CAP_NOTES < <(jq -r '.notes[]' <<< "$out")
+    log "Review findings left open at a round cap: ${ids} (open-review-findings.md)."
+}
+
 run_step() {
     local step="$1"
     local prev_step
@@ -165,7 +249,7 @@ run_step() {
     # while this run's external jobs were running and they have since finished
     # (at most JOB_WAIT_MAX_REFUNDS times): then the attempt is made again.
     local spent=0 refunds=0 attempt
-    local exit_code new_step new_status run_log incomplete evidence_pid
+    local exit_code new_step new_status run_log incomplete evidence_pid retained_data_only
     STEP_JOB_WAITED=0
     while [ "$spent" -lt "$STEP_MAX_ATTEMPTS" ]; do
         attempt=$((spent + 1))
@@ -208,12 +292,10 @@ run_step() {
             set_review_hold "No approval for the current methods. Review the changed design before further execution."
             return 2
         fi
+        retained_data_only=false
         if [ "$step" = "$AUDIT_STEP" ] && has_experiment_results && ! review_run verify; then
-            log "Prospective approval could not be verified. Skipping active audit and remediation; reviewing retained evidence only."
-            set_state_field audit_exit_reason unverified-prospective-methods
-            set_state_field current_step "$AUDIT_STEP"
-            set_status audit_complete
-            return 0
+            log "Prospective methods approval could not be verified. Running a retrospective audit of retained data only."
+            retained_data_only=true
         fi
         if [ "$step" = "$REPORT_STEP" ] && ! review_evidence; then
             set_review_hold "The independent evidence review could not run. Resume the report once the reviewer is available."
@@ -228,7 +310,7 @@ run_step() {
         fi
         cd "$REPO_DIR"
         set +e
-        run_step_provider "$step" 2>&1 | tee "$run_log"
+        run_step_provider "$step" "$retained_data_only" 2>&1 | tee "$run_log"
         exit_code=${PIPESTATUS[0]}
         set -e
         if [ -n "$evidence_pid" ] && ! wait "$evidence_pid"; then
@@ -251,17 +333,17 @@ run_step() {
         # own final line. Scanning the whole transcript would misread a run that
         # merely *writes about* rate limits (e.g. authoring retry logic) as a
         # pause, and such a step would then loop forever, never failing.
-        # Both known CLI forms count: the human one ("You've hit your session
-        # limit · resets 8pm") and the headless one ("Claude AI usage limit
-        # reached|1754060400"). Neither the exit code nor a reset clause is
-        # required: the CLI can print the notice and still exit 0.
+        # The CLI reports session and weekly caps as "You've hit your ...
+        # limit", and may also print "Claude AI usage limit reached|1754060400".
+        # Neither the exit code nor a reset clause is required: the CLI can
+        # print the notice and still exit 0.
         # Transient "rate limit exceeded" errors are deliberately excluded:
         # those are retryable, and the retry loop is the right response.
         # Detected BEFORE the success gate: a notice with exit 0 must never
         # pass for a completed audit round (the audit keeps current_step at AUDIT_STEP).
         local last_line limit_hit=false
         last_line=$({ grep -v '^[[:space:]]*$' "$run_log" || true; } | tail -1)
-        if printf '%s\n' "$last_line" | grep -qE "^[[:space:]]*(You've hit your (session|usage) limit\b|(Claude )?(AI )?[Uu]sage limit reached\b)"; then
+        if printf '%s\n' "$last_line" | grep -qE "^[[:space:]]*(You've hit your (session|usage|weekly) limit\b|(Claude )?(AI )?[Uu]sage limit reached\b)"; then
             limit_hit=true
         fi
 

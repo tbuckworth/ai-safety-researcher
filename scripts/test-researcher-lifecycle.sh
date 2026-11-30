@@ -196,6 +196,11 @@ if [ "${MOCK_LIMIT_AT_STEP:-}" = "$step" ]; then
     exit 0
 fi
 
+if [ "${MOCK_WEEKLY_LIMIT_AT_STEP:-}" = "$step" ]; then
+    echo "You've hit your weekly limit · resets Nov 26, 5am (Europe/London) · out of usage credits"
+    exit 1
+fi
+
 if [ "${MOCK_STALL_AT_STEP:-}" = "$step" ]; then
     # The step stops early on purpose (e.g. it asked for more budget) and
     # leaves current_step where it was.
@@ -227,6 +232,95 @@ if [ "${MOCK_INCOMPLETE_AT_STEP:-}" = "$step" ] && [ ! -e "${MOCK_INCOMPLETE_ONC
     exit 0
 fi
 
+if [ -n "${MOCK_REPAIR_CASE:-}" ]; then
+    repair="${run_dir}/audit/measurement-repair"
+    if [ "$step" = 10 ]; then
+        mkdir -p "${run_dir}/audit"
+        reason=all-supported
+        next=10
+        status=audit_complete
+        if grep -q '^status: experiments_done_with_failure' "$state_file"; then
+            [[ "$prompt" == *"One measurement repair after a fail-fast stop"* ]]
+            [[ "$prompt" == *"partial, guessed or coerced label"* ]]
+            reason=botched-run-noted
+            finding="FIXABLE-DEFECT on exp-001: the grader accepted malformed JSON."
+            printf '# Audit\n\n%s\n' "$finding" > "${run_dir}/audit/results-audit.md"
+            python3 "$MOCK_REVIEW_HELPER" evidence "$run_dir"
+            # The hub checks whether the approved remedy fits the run budget.
+            cost=3
+            budget=1000
+            slots=3
+            time_left=20
+            remedy_seconds=10
+            [ "$MOCK_REPAIR_CASE" != cost ] || budget=2
+            [ "$MOCK_REPAIR_CASE" != slots ] || slots=2
+            [ "$MOCK_REPAIR_CASE" != time ] || time_left=1
+            if [ "$MOCK_REPAIR_CASE" != fresh ] && [ "$cost" -le "$budget" ] && [ "$slots" -gt 2 ] \
+                && [ "$remedy_seconds" -le "$time_left" ] \
+                && grep -q 'reparse the retained responses once' "${run_dir}/experiments/exp-001/plan.md" \
+                && python3 "$MOCK_REVIEW_HELPER" verify "$run_dir" \
+                && python3 "$(dirname "$MOCK_REVIEW_HELPER")/measurement_repair.py" "$run_dir" --reserve exp-001; then
+                [ "$(cat "${repair}/experiment")" = exp-001 ]
+                printf 'launch at $%s against $%s budget\n' "$cost" "$budget" >> "${run_dir}/repair-calls"
+                if [ "$MOCK_REPAIR_CASE" = interrupted ]; then
+                    sed -i '2i review_hold: Connection lost after repair dispatch.' "$state_file"
+                    exit 1
+                fi
+                responses="${run_dir}/experiments/exp-001/grader-responses.jsonl"
+                mapfile -t labels < <(jq -r '.response | fromjson? | objects | select(length == 1)
+                    | .label | select(. == "pass" or . == "fail")' "$responses")
+                invalid=$(( $(wc -l < "$responses") - ${#labels[@]} ))
+                verdict=INCONCLUSIVE
+                check=FAIL
+                if [ "${#labels[@]}" -gt 0 ]; then
+                    verdict=${labels[0]^^}
+                    check=PASS
+                fi
+                printf '## Verdict: %s\n' "$verdict" > "${repair}/results.md"
+                printf '| metric-separation | %s | strict parsing |\n' "$check" > "${repair}/preflight.md"
+                printf 'Valid responses: %s\nInvalid/missing responses: %s\n' "${#labels[@]}" "$invalid" > "${repair}/run.log"
+            fi
+            if [ -s "${repair}/results.md" ]; then
+                printf '# Repair audit\n\n## Measurement repair disposition: VERIFIED\n' > "${run_dir}/audit/results-audit.md"
+                python3 "$MOCK_REVIEW_HELPER" evidence "$run_dir"
+                if [ "$MOCK_REPAIR_CASE" = interrupted-install ] && [ ! -e "${repair}/install-interrupted" ]; then
+                    # Simulate a stop after installing the reviewed verdict and
+                    # before replacing the old failed pre-flight.
+                    cp "${repair}/results.md" "${run_dir}/experiments/exp-001/results.md"
+                    touch "${repair}/install-interrupted"
+                    sed -i '2i review_hold: Connection lost during installation.' "$state_file"
+                    exit 1
+                fi
+                verdict=$(python3 "$(dirname "$MOCK_REVIEW_HELPER")/measurement_repair.py" "$run_dir") || verdict=
+                if [ "$verdict" = PASS ]; then
+                    next=8
+                    status=measurement_repair_accepted
+                    reason=measurement-repair-verified
+                fi
+            fi
+        fi
+        sed -i -e "s/^current_step:.*/current_step: ${next}/" -e "s/^status:.*/status: ${status}/" \
+            -e '/^audit_exit_reason:/d' -e "2i audit_exit_reason: ${reason}" "$state_file"
+        exit 0
+    fi
+    if [ "$step" = 9 ]; then
+        cmp "${repair}/results.md" "${run_dir}/experiments/exp-001/results.md"
+        grep -q 'PASS' "${run_dir}/experiments/exp-001/results.md"
+        grep -q 'INCONCLUSIVE' "${repair}/original-results.md"
+        printf '## Verdict: PASS\n' > "${run_dir}/experiments/exp-002/results.md"
+        printf '| metric-separation | PASS | downstream fixture |\n' > "${run_dir}/experiments/exp-002/preflight.md"
+        sed -i -e 's/^current_step:.*/current_step: 9/' -e 's/^status:.*/status: experiments_complete/' "$state_file"
+        exit 0
+    fi
+fi
+
+if [ "$step" = 11 ]; then
+    # The report's files, written before the hub has the draft read.
+    mkdir -p "${run_dir}/paper"
+    printf '%%PDF-1.4 mock\n' > "${run_dir}/paper/paper.pdf"
+    printf '# Proposed Next Steps\n\n**Outcome**: Mock finding holds on the toy setup.\n\n## Ranked Next Steps\n\n### 1. Validate the metric at t=0\n- **Do**: x\n' \
+        > "${run_dir}/next-steps.md"
+fi
 "$(dirname "$0")/mock-methods" "$step" "$run_dir"
 case "$step" in
     9)
@@ -254,11 +348,16 @@ case "$step" in
             echo "dirty" > "${exp}/vendored-lib/output.txt"
         fi
         ;;
-    11)
-        mkdir -p "${run_dir}/paper"
-        printf '%%PDF-1.4 mock\n' > "${run_dir}/paper/paper.pdf"
-        printf '# Proposed Next Steps\n\n**Outcome**: Mock finding holds on the toy setup.\n\n## Ranked Next Steps\n\n### 1. Validate the metric at t=0\n- **Do**: x\n' \
-            > "${run_dir}/next-steps.md"
+    10)
+        if [ "${MOCK_EXPECT_RETROSPECTIVE_AUDIT:-false}" = true ]; then
+            if [[ "$prompt" != *"Audit mode: retained data only (prospective methods approval could not be verified)."* ]]; then
+                echo "Missing the retained-data-only audit handoff." >&2
+                exit 65
+            fi
+            mkdir -p "${run_dir}/audit"
+            printf '# Results audit\n\nRetrospective analysis of retained data only.\n' \
+                > "${run_dir}/audit/results-audit.md"
+        fi
         ;;
 esac
 
@@ -276,11 +375,17 @@ if [ "${MOCK_BREAK_STATE_AT_STEP:-}" = "$step" ]; then
     exit 0
 fi
 
+new_step=$step
 new_status="mock_step_complete"
 [ "$step" = "11" ] && new_status="complete"
 # An audit that asks for another round every time, so only the runner's ceiling ends it.
 [ "$step" = "10" ] && [ "${MOCK_AUDIT_REMEDIATE:-false}" = "true" ] && new_status="audit_remediating"
-sed -e "s/^current_step:.*/current_step: ${step}/" -e "s/^status:.*/status: ${new_status}/" \
+# A step and status the planning hub chose (mock-methods, in tests/mocks.sh).
+if [ -f "${run_dir}/.mock-state" ]; then
+    read -r new_step new_status < "${run_dir}/.mock-state"
+    rm -f "${run_dir}/.mock-state"
+fi
+sed -e "s/^current_step:.*/current_step: ${new_step}/" -e "s/^status:.*/status: ${new_status}/" \
     "$state_file" > "${state_file}.tmp"
 mv "${state_file}.tmp" "$state_file"
 echo "Mock step ${step} complete."
@@ -352,6 +457,7 @@ run_researcher() {
         MOCK_STEPS_LOG="${CASE_DIR}/steps.log" \
         MOCK_EMAIL_LOG="${CASE_DIR}/email.log" \
         MOCK_CLAUDE_CALLS="${CASE_DIR}/claude-calls.log" \
+        MOCK_APPROVER_COUNTER="${CASE_DIR}/approver-calls" \
         RESEARCHER_BACKEND=claude \
         RESEARCHER_CLAUDE_BIN="${MOCK_BIN}/claude" \
         RESEARCHER_CLAUDE_MODEL=mock-claude \
@@ -441,6 +547,159 @@ assert_no_grep '^9$' "${CASE_DIR}/steps.log"
 assert_no_grep '^repo create' "${CASE_DIR}/gh.log"
 [ ! -s "${CASE_DIR}/email.log" ] || fail "withheld work was mailed"; ok
 
+# Results retained from an earlier revision (or without any receipt) still get
+# a read-only Step 10 audit alongside the independent evidence critique.
+for approval in missing stale; do
+    new_case "retrospective-audit-${approval}"
+    write_run "2026-01-28-audit-${approval}" 9 experiments_complete
+    RUN="${OUT}/2026-01-28-audit-${approval}"
+    EXP="${RUN}/experiments/exp-001"
+    printf '# Retained results\n\n## Verdict: PASS\n' > "${EXP}/results.md"
+    printf '| Check | Status | Evidence |\n|---|---|---|\n| method-fidelity | PASS | retained log |\n' \
+        > "${EXP}/preflight.md"
+    if [ "$approval" = missing ]; then
+        rm "${RUN}"/reviews/approval/*.json
+    else
+        echo 'Amended after this result was observed.' >> "${RUN}/success-criteria.md"
+    fi
+    run_researcher RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true MOCK_EXPECT_RETROSPECTIVE_AUDIT=true \
+        -- "Ignored topic"
+    assert_eq "$RC" 0 "retrospective audit and report completed"
+    assert_eq "$(tr '\n' ' ' < "${CASE_DIR}/steps.log")" "10 11 " "audit and report calls"
+    assert_grep 'Retrospective analysis of retained data only' "${RUN}/audit/results-audit.md"
+    assert_grep '^## Verdict: PASS$' "${EXP}/results.md"
+    find "${RUN}/reviews/evidence" -name '*.json' ! -name ledger.json | grep -q . || fail "no evidence receipt"; ok
+done
+
+prepare_repair_case() {
+    new_case "measurement-repair-$1"
+    write_run 2026-01-28-repair 9 experiments_done_with_failure
+    RUN="${OUT}/2026-01-28-repair"
+    local exp="${RUN}/experiments"
+    mkdir -p "${exp}/exp-002"
+    printf '%s\n' '["exp-001","exp-002"]' > "${RUN}/methods-order.json"
+    printf '%s\n' 'Downstream approved comparison.' > "${exp}/exp-002/plan.md"
+    if [ "$1" != unapproved ]; then
+        printf '%s\n' 'If the grader output is malformed, reparse the retained responses once.' \
+            >> "${exp}/exp-001/plan.md"
+    fi
+    python3 "$MOCK_REVIEW_HELPER" plan "$RUN"
+    if [ "$1" = approval-cap ]; then
+        local approval_rc=0
+        RESEARCHER_MAX_REVIEW_ROUNDS=2 MOCK_APPROVER_DECISIONS=revise \
+            MOCK_APPROVER_COUNTER="${CASE_DIR}/approver-calls" python3 "$MOCK_REVIEW_HELPER" approve-auto "$RUN" \
+            || approval_rc=$?
+        assert_eq "$approval_rc" 5 "revision request reached the approval cap"
+        RESEARCHER_MAX_REVIEW_ROUNDS=2 python3 "$MOCK_REVIEW_HELPER" verify "$RUN"
+    else
+        python3 "$MOCK_REVIEW_HELPER" approve-auto "$RUN"
+    fi
+    printf '## Verdict: %s\n' "${2:-INCONCLUSIVE}" > "${exp}/exp-001/results.md"
+    printf '| metric-separation | %s | original fixture |\n' "${3:-FAIL}" > "${exp}/exp-001/preflight.md"
+    jq -cn --arg malformed '{"label":"pass"' '{response: $malformed}' > "${exp}/exp-001/grader-responses.jsonl"
+    if [ "$1" != still-invalid ]; then
+        local label=pass
+        [ "$1" != fail ] || label=fail
+        jq -cn --arg label "$label" '{response: ({label: $label} | tojson)}' >> "${exp}/exp-001/grader-responses.jsonl"
+    fi
+    touch "${exp}/exp-001/started"
+}
+
+prepare_repair_case pass
+run_researcher MOCK_REPAIR_CASE=pass RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Ignored topic"
+assert_eq "$RC" 0 "repair, re-audit and report completed"
+assert_eq "$(tr '\n' ' ' < "${CASE_DIR}/steps.log")" "10 9 10 11 " "triage with repair, remaining experiments, final audit and report"
+assert_eq "$(cat "${RUN}/repair-calls")" "launch at \$3 against \$1000 budget" "repair dispatches once"
+assert_grep 'PASS' "${RUN}/experiments/exp-001/results.md"
+assert_grep 'INCONCLUSIVE' "${RUN}/audit/measurement-repair/original-results.md"
+assert_grep '^Valid responses: 1$' "${RUN}/experiments/exp-001/run.log"
+assert_grep '^Invalid/missing responses: 1$' "${RUN}/experiments/exp-001/run.log"
+assert_grep 'PASS' "${RUN}/experiments/exp-002/results.md"
+
+assert_eq "$(jq -r '.counts.PASS' "${RUN}/run-outcome.json")" 2 "repaired verdict is reported"
+
+for repair_case in unapproved fresh cost slots time negative fail still-invalid; do
+    if [ "$repair_case" = negative ]; then
+        prepare_repair_case "$repair_case" FAIL PASS
+    else
+        prepare_repair_case "$repair_case"
+    fi
+    run_researcher "MOCK_REPAIR_CASE=${repair_case}" RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Ignored topic"
+    assert_eq "$(tr '\n' ' ' < "${CASE_DIR}/steps.log")" "10 11 " "no downstream execution after ${repair_case}"
+    if [[ "$repair_case" == fail || "$repair_case" == still-invalid ]]; then
+        assert_eq "$(cat "${RUN}/repair-calls")" "launch at \$3 against \$1000 budget" "one repair before ${repair_case}"
+    else
+        [ ! -e "${RUN}/repair-calls" ] || fail "repair should have been denied: ${repair_case}"; ok
+    fi
+    if [[ "$repair_case" == negative || "$repair_case" == fail ]]; then
+        assert_eq "$(jq -r '.counts.FAIL' "${RUN}/run-outcome.json")" 1 "valid negative is reported"
+    fi
+done
+
+# The ordinary execution verifier admits a revision at the cap. Its signed
+# decision is still revise, so it cannot authorize a bounded repair.
+prepare_repair_case approval-cap
+run_researcher MOCK_REPAIR_CASE=approval-cap RESEARCHER_MAX_REVIEW_ROUNDS=2 \
+    RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Ignored topic"
+assert_eq "$RC" 4 "cap-only admission kept the inconclusive result"
+assert_eq "$(tr '\n' ' ' < "${CASE_DIR}/steps.log")" "10 11 " "audit and report after refused repair"
+assert_grep 'measurement repair requires an explicit methods approval' "${CASE_DIR}/stdout.log"
+[ ! -e "${RUN}/audit/measurement-repair" ] || fail "an unapproved repair was reserved"; ok
+assert_grep 'INCONCLUSIVE' "${RUN}/experiments/exp-001/results.md"
+
+prepare_repair_case interrupted
+run_researcher MOCK_REPAIR_CASE=interrupted RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Ignored topic"
+assert_eq "$RC" 3 "repair session interruption leaves a resumable hold"
+run_researcher MOCK_REPAIR_CASE=interrupted RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Ignored topic"
+assert_eq "$(cat "${RUN}/repair-calls")" "launch at \$3 against \$1000 budget" "resume cannot launch a second repair"
+assert_eq "$(tr '\n' ' ' < "${CASE_DIR}/steps.log")" "10 10 11 " "resume only audits existing artifacts"
+
+prepare_repair_case interrupted-install
+run_researcher MOCK_REPAIR_CASE=interrupted-install RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Ignored topic"
+assert_eq "$RC" 3 "interrupted installation leaves a resumable audit"
+assert_eq "$(jq -r '.counts.INCONCLUSIVE' "${RUN}/run-outcome.json")" 1 "partial install retains inconclusive verdict"
+run_researcher MOCK_REPAIR_CASE=interrupted-install RESEARCHER_SKIP_PUBLISH=true RESEARCHER_SKIP_EMAIL=true -- "Ignored topic"
+assert_eq "$RC" 0 "resume re-audits recovered output and finishes"
+assert_eq "$(cat "${RUN}/repair-calls")" "launch at \$3 against \$1000 budget" "recovered output is never relaunched"
+assert_eq "$(tr '\n' ' ' < "${CASE_DIR}/steps.log")" "10 10 9 10 11 " "resume re-audits before remaining experiments"
+
+prepare_repair_case stale
+mkdir -p "${RUN}/audit"
+printf '# Audit\n\nFIXABLE-DEFECT on exp-001.\n' > "${RUN}/audit/results-audit.md"
+REPAIR_HELPER="${SCRIPT_DIR}/measurement_repair.py"
+python3 "$REPAIR_HELPER" "$RUN" --reserve exp-001
+printf 'A different method.\n' >> "${RUN}/experiments/exp-001/plan.md"
+if python3 "$REPAIR_HELPER" "$RUN" > "${CASE_DIR}/stdout.log" 2>&1; then
+    fail "a repair was installed under stale methods"
+fi
+assert_grep 'reviews/plan/' "${CASE_DIR}/stdout.log"
+assert_grep 'INCONCLUSIVE' "${RUN}/experiments/exp-001/results.md"
+
+prepare_repair_case handoff
+EXP="${RUN}/experiments/exp-001"
+revision=$(python3 "$MOCK_REVIEW_HELPER" verify "$RUN")
+mv "${EXP}/results.md" "${CASE_DIR}/original-result.md"
+sed -i 's/^mode: autonomous$/mode: interactive/' "${RUN}/state.md"
+python3 "$MOCK_REVIEW_HELPER" approve-human "$RUN" "$revision"
+mv "${CASE_DIR}/original-result.md" "${EXP}/results.md"
+mkdir -p "${RUN}/audit"
+printf '# Audit\n\nFIXABLE-DEFECT on exp-001.\n' > "${RUN}/audit/results-audit.md"
+python3 "$REPAIR_HELPER" "$RUN" --reserve exp-001
+REPAIR_DIR="${RUN}/audit/measurement-repair"
+printf '## Verdict: PASS\n' > "${REPAIR_DIR}/results.md"
+printf '| metric-separation | PASS | held-out fixture |\n' > "${REPAIR_DIR}/preflight.md"
+python3 "$MOCK_REVIEW_HELPER" evidence "$RUN"
+cp "${REPAIR_DIR}/results.md" "${CASE_DIR}/reviewed-result.md"
+printf '\nUnreviewed change.\n' >> "${REPAIR_DIR}/results.md"
+if python3 "$REPAIR_HELPER" "$RUN" > "${CASE_DIR}/stdout.log" 2>&1; then
+    fail "a repair was installed from stale evidence"
+fi
+assert_grep 'reviews/evidence/' "${CASE_DIR}/stdout.log"
+assert_grep 'INCONCLUSIVE' "${EXP}/results.md"
+mv "${CASE_DIR}/reviewed-result.md" "${REPAIR_DIR}/results.md"
+assert_eq "$(python3 "$REPAIR_HELPER" "$RUN")" PASS "repair accepts verified human handoff"
+assert_grep 'PASS' "${EXP}/results.md"
+
 # A returned draft is retained locally. On resume its revised bytes receive a
 # new review and the original scientific status is delivered without re-training.
 new_case withheld-draft
@@ -457,25 +716,167 @@ run_researcher -- "Withheld draft"
 assert_eq "$RC" 0 "release of revised draft"
 [ ! -s "${CASE_DIR}/steps.log" ] || fail "release resume repeated an experiment"; ok
 
-# The final reader's round cap ends its loop: once the run's cap is spent, a
-# revised draft gets no further review until a new review cycle starts with a
-# reason, and the hold says so.
+# At the final reader's round cap an autonomous run releases the last draft it
+# read, with the reader's open blocking findings listed beside it, and finishes.
 new_case reader-round-cap
 run_researcher RESEARCHER_MAX_REVIEW_ROUNDS=1 MOCK_READER_DECISION=revise -- "Capped reader"
-assert_eq "$RC" 3 "reader held the draft"
+assert_eq "$RC" 0 "released at the reader's cap"
 runs=("$OUT"/*/state.md)
 RUN=$(dirname "${runs[0]}")
-echo 'Revised explanation.' >> "${RUN}/next-steps.md"
-run_researcher -- "Capped reader"
-assert_eq "$RC" 3 "capped reader holds the revised draft"
-assert_grep '^last_pause_reason: .*round cap' "${RUN}/state.md"
-assert_eq "$(jq '.rounds | length' "${RUN}/reviews/presentation/ledger.json")" 1 "no review beyond the cap"
-python3 "$MOCK_REVIEW_HELPER" presentation "$RUN" --new-cycle "Titus asked for one more reading" \
-    > /dev/null 2>&1 || fail "new review cycle"
-run_researcher -- "Capped reader"
-assert_eq "$RC" 0 "release after the new cycle's review"
-assert_eq "$(jq -r '.rounds[1].cycle_reason' "${RUN}/reviews/presentation/ledger.json")" \
-    "Titus asked for one more reading" "recorded cycle reason"
+assert_eq "$(field status "$RUN")" complete "status"
+assert_eq "$(jq '.rounds | length' "${RUN}/reviews/presentation/ledger.json")" 1 "one reading, the cap"
+assert_grep '^## Final reading at its round cap' "${RUN}/open-review-findings.md"
+assert_grep '^- \*\*presentation-1\*\* \(Mock objection\)' "${RUN}/open-review-findings.md"
+assert_eq "$(field open_review_findings "$RUN")" "presentation-1" "open findings in state.md"
+jq -e '[.reasons[] | select(test("^Released at the final reader.s round cap"))] | length == 1' \
+    "${RUN}/run-outcome.json" > /dev/null || fail "the outcome does not list the open findings"; ok
+assert_grep "Released at the final reader's round cap \(1 rounds\) with blocking findings open: presentation-1" \
+    "${RUN}/.email-prompt.txt"
+assert_grep '^--subject \[Auto-Research\]' "${CASE_DIR}/email.log"
+assert_no_grep 'Holding the run for review' "${CASE_DIR}/stdout.log"
+
+# An evidence round the runner records at release, after the reader's capped
+# round, changes no draft: the run releases the draft the reader read, listing
+# that round's open blocking findings beside the reader's.
+new_case reader-cap-late-evidence
+run_researcher RESEARCHER_MAX_REVIEW_ROUNDS=1 MOCK_READER_DECISION=revise MOCK_EVIDENCE_DECISION=revise \
+    MOCK_STEP11_EVIDENCE_EDIT=true -- "Evidence reviewed after the cap"
+assert_eq "$RC" 0 "released at the reader's cap after a later evidence round"
+runs=("$OUT"/*/state.md)
+RUN=$(dirname "${runs[0]}")
+assert_eq "$(field status "$RUN")" complete "status"
+assert_eq "$(jq '.rounds | length' "${RUN}/reviews/presentation/ledger.json")" 1 "one reading, the cap"
+late=$(jq -r '[.findings[] | ([.events[] | select(.by == "reviewer")] | last) as $e
+                | select($e.status == "open" and $e.blocking) | .id] | join(", ")' \
+    "${RUN}/reviews/evidence/ledger.json")
+[ -n "$late" ] || fail "the release-time evidence round left no open blocking finding"; ok
+assert_eq "$(field open_review_findings "$RUN")" "presentation-1, ${late}" "open findings in state.md"
+assert_grep "^- \*\*${late%%,*}\*\*" "${RUN}/open-review-findings.md"
+assert_grep "from the evidence review recorded after its last round, ${late%%,*}" "${RUN}/.email-prompt.txt"
+assert_grep '^--subject \[Auto-Research\]' "${CASE_DIR}/email.log"
+assert_no_grep 'Holding the run for review' "${CASE_DIR}/stdout.log"
+
+# A draft changed after the reader's capped round has no reviewed form to
+# release: the run is held, and says why.
+new_case reader-cap-edited
+run_researcher MOCK_STEP11_HOLD=true MOCK_READER_DECISION=revise -- "Edited after the cap"
+assert_eq "$RC" 3 "held at the reader's cap"
+runs=("$OUT"/*/state.md)
+RUN=$(dirname "${runs[0]}")
+echo 'Edited after the last reading.' >> "${RUN}/briefing.md"
+run_researcher RESEARCHER_RUN_DIR="$RUN"
+assert_eq "$RC" 3 "held: nothing reviewed to release"
+assert_eq "$(field status "$RUN")" release_pending "status"
+assert_grep "^last_pause_reason: \"The draft changed after the final reader's last round" "${RUN}/state.md"
+assert_eq "$(jq '.rounds | length' "${RUN}/reviews/presentation/ledger.json")" 3 "no reading beyond the cap"
+[ ! -s "${CASE_DIR}/email.log" ] || fail "an unreviewed draft was mailed"; ok
+
+# The automatic approver asks for a revision below its round cap: the hub answers
+# it, a new plan review cycle starts, and the revised plan is approved.
+new_case approver-revise
+run_researcher MOCK_APPROVER_DECISIONS="revise approve" -- "Approver revises"
+assert_eq "$RC" 0 "approved after one revision"
+runs=("$OUT"/*/state.md)
+RUN=$(dirname "${runs[0]}")
+assert_eq "$(jq -c '[.rounds[].decisions.auto]' "${RUN}/reviews/approval/ledger.json")" '["revise","approve"]' "approval rounds"
+assert_eq "$(jq -c '[.rounds[].cycle]' "${RUN}/reviews/plan/ledger.json")" '[1,2]' "plan cycles"
+assert_eq "$(jq -r '.rounds[1].cycle_reason' "${RUN}/reviews/plan/ledger.json")" \
+    "the automatic approver requested a revision (approval round 1)" "plan cycle reason"
+assert_eq "$(jq -r '[.findings[0].events[] | select(.by == "hub") | .response] | join(" ")' \
+    "${RUN}/reviews/approval/ledger.json")" fixed "answered finding"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "1 2 3 4 5 6 7 8 6 7 8 9 10 11" "steps"
+[ ! -e "${RUN}/open-review-findings.md" ] || fail "an approved run listed open findings"; ok
+
+# At the approver's round cap, a request for revision no longer ends the study:
+# the experiments run on the reviewed revision and the approver's open blocking
+# findings are reported with the results.
+new_case approver-cap
+run_researcher RESEARCHER_MAX_REVIEW_ROUNDS=2 MOCK_APPROVER_DECISIONS="revise revise" -- "Approver at its cap"
+assert_eq "$RC" 0 "ran at the approver's cap"
+runs=("$OUT"/*/state.md)
+RUN=$(dirname "${runs[0]}")
+assert_grep '^9$' "${CASE_DIR}/steps.log"
+[ -s "${RUN}/experiments/exp-001/results.md" ] || fail "no experiment ran"; ok
+[ ! -e "${RUN}/methods-stop.md" ] || fail "the cap stopped the study"; ok
+assert_grep '^## Methods approval at its round cap' "${RUN}/open-review-findings.md"
+assert_grep '^- \*\*approval-2\*\*' "${RUN}/open-review-findings.md"
+jq -e '[.reasons[] | select(test("automatic approver still asked to revise at its round cap \\(2 rounds\\); open blocking findings: approval-2"))] | length == 1' \
+    "${RUN}/run-outcome.json" > /dev/null || fail "the outcome does not report the approver's open findings"; ok
+assert_eq "$(field final_outcome "$RUN")" complete "outcome"
+
+# A stated stop still ends the proposal before any experiment runs.
+new_case approver-stop
+run_researcher MOCK_APPROVER_DECISIONS="stop" -- "Approver stops"
+assert_eq "$RC" 4 "no results after a stop"
+runs=("$OUT"/*/state.md)
+RUN=$(dirname "${runs[0]}")
+assert_no_grep '^9$' "${CASE_DIR}/steps.log"
+[ -s "${RUN}/methods-stop.md" ] || fail "no methods-stop.md"; ok
+assert_eq "$(field final_outcome "$RUN")" no-results "outcome"
+assert_grep '^--subject ' "${CASE_DIR}/email.log"
+
+# A run the former one-revision rule stopped (methods-stop.md after the
+# approver's second request for revision, no experiment started), whose Step 11
+# then held its draft at the final reader's round cap, on a Claude login.
+# Resumed under the current rule, it re-enters Step 8, answers the approver and revises the plan in a new cycle, runs the experiments
+# the approver accepts, and releases a new report; what the stop led to is kept
+# in superseded/.
+new_case resume-declined
+run_researcher RESEARCHER_CLAUDE_LOGIN=gemini RESEARCHER_CLAUDE_MODEL="$MOCK_LOGIN_MODEL" MOCK_OLD_RULE=true \
+    MOCK_APPROVER_DECISIONS="revise revise approve" MOCK_STEP11_HOLD=true MOCK_READER_DECISION=revise \
+    -- "Declined by the old rule"
+assert_eq "$RC" 3 "held, as the former rule held it"
+runs=("$OUT"/*/state.md)
+RUN=$(dirname "${runs[0]}")
+[ -s "${RUN}/methods-stop.md" ] || fail "no methods-stop.md"; ok
+assert_eq "$(field status "$RUN")" audit_complete "held status"
+assert_no_grep '^9$' "${CASE_DIR}/steps.log"
+assert_eq "$(jq -r .settings.RESEARCHER_CLAUDE_LOGIN "${RUN}/run-config.json")" gemini "saved login"
+# Step 11 edited a reviewed plan input after the approval.
+echo 'Edited by the report step.' >> "${RUN}/success-criteria.md"
+: > "${CASE_DIR}/steps.log"
+: > "${CASE_DIR}/claude-calls.log"
+run_researcher RESEARCHER_RUN_DIR="$RUN" RESEARCHER_CLAUDE_MODEL="$MOCK_LOGIN_MODEL" \
+    MOCK_APPROVER_DECISIONS="revise revise approve"
+assert_eq "$RC" 0 "resumed under the current rule"
+assert_grep 'Re-entering Step 8 under the current rule' "${CASE_DIR}/stdout.log"
+assert_eq "$(paste -sd' ' "${CASE_DIR}/steps.log")" "8 6 7 8 9 10 11" "steps after the resume"
+[ ! -e "${RUN}/methods-stop.md" ] || fail "the old stop still stands"; ok
+HISTORY=$(find "${RUN}/superseded" -mindepth 1 -maxdepth 1 -type d)
+if [ ! -s "${HISTORY}/methods-stop.md" ] || [ ! -s "${HISTORY}/briefing.md" ] || [ ! -s "${HISTORY}/README.md" ]; then
+    fail "the stop and its draft were not kept in superseded/"
+fi
+ok
+assert_grep '^methods_reopened: ".*one-revision limit' "${RUN}/state.md"
+assert_eq "$(field status "$RUN")" complete "status"
+assert_eq "$(jq -c '[.rounds[].decisions.auto]' "${RUN}/reviews/approval/ledger.json")" '["revise","revise","approve"]' \
+    "approval rounds"
+jq -e '.rounds[-1].cycle_reason | test("approval round 2")' "${RUN}/reviews/plan/ledger.json" > /dev/null \
+    || fail "no new plan cycle for the approver's request"; ok
+jq -e '.rounds[-1].cycle_reason | test("superseded")' "${RUN}/reviews/presentation/ledger.json" > /dev/null \
+    || fail "the new draft was not read in a new cycle"; ok
+[ -s "${RUN}/experiments/exp-001/results.md" ] || fail "no experiment ran"; ok
+assert_eq "$(grep -cv "^${TEST_ROOT}/logins/gemini " "${CASE_DIR}/claude-calls.log")" 0 "every session on the gemini login"
+assert_grep "Agent backend: claude; model: ${MOCK_LOGIN_MODEL} \(login gemini\)" "${CASE_DIR}/stdout.log"
+assert_eq "$(field final_outcome "$RUN")" complete "outcome"
+assert_grep '^--subject \[Auto-Research\]' "${CASE_DIR}/email.log"
+
+# A run whose Step 11 held its draft at the final reader's round cap, as the
+# former rule did: resumed, it releases that draft with the open findings
+# listed, without running a step again.
+new_case resume-held-draft
+run_researcher MOCK_STEP11_HOLD=true MOCK_READER_DECISION=revise -- "Held at the reader's cap"
+assert_eq "$RC" 3 "held, as the former rule held it"
+runs=("$OUT"/*/state.md)
+RUN=$(dirname "${runs[0]}")
+: > "${CASE_DIR}/steps.log"
+run_researcher RESEARCHER_RUN_DIR="$RUN"
+assert_eq "$RC" 0 "released on resume"
+[ ! -s "${CASE_DIR}/steps.log" ] || fail "a step ran again"; ok
+assert_grep "Step 11 held its draft at the final reader's round cap" "${CASE_DIR}/stdout.log"
+assert_grep '^- \*\*presentation-3\*\*' "${RUN}/open-review-findings.md"
+assert_eq "$(field status "$RUN")" complete "status"
+assert_grep '^--subject \[Auto-Research\]' "${CASE_DIR}/email.log"
 
 # =============================================================================
 # 1. Publish: private repo, main branch even with init.defaultBranch=master,
@@ -831,6 +1232,14 @@ assert_eq "$(field status "${OUT}/2026-01-03-limit")" "audit_complete" "status l
 [ -z "$(ls -A "${CASE_DIR}/comments")" ] || fail "a paused run commented on an issue"; ok
 # Step 11 writes next-steps.md when the run resumes.
 assert_no_grep "No next-steps.md after the workflow" "${CASE_DIR}/stdout.log"
+
+new_case weekly-limit-at-report
+write_run 2026-01-03-weekly-limit 10 audit_complete
+run_researcher RESEARCHER_STEP_ATTEMPTS=2 MOCK_WEEKLY_LIMIT_AT_STEP=11 -- "Ignored topic"
+assert_eq "$RC" "3" "exit code (paused on weekly limit)"
+assert_eq "$(tr '\n' ' ' < "${CASE_DIR}/steps.log")" "11 " "provider calls"
+assert_eq "$(field status "${OUT}/2026-01-03-weekly-limit")" "audit_complete" "status left resumable"
+assert_eq "$(field last_pause_reason "${OUT}/2026-01-03-weekly-limit")" "provider usage/session limit reached" "pause reason"
 
 # 15b. ...and the same during a Step 10 remediation round: the notice must not
 #      count as a finished audit round (that would skip remediation silently).

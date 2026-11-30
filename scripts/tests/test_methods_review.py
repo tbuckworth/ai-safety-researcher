@@ -32,8 +32,11 @@ else:
     rechecks = {finding: {"status": os.environ.get("RECHECK", "resolved"), "blocking": True, "text": "Re-checked."}
                 for finding in schema["properties"]["rechecks"]["required"]}
     blocking = os.environ.get("BLOCKING", "false" if decision == "approve" else "true") == "true"
+    # The finding's sources: SOURCES (comma-separated), else every reviewed input.
+    allowed = schema["properties"]["new_findings"]["items"]["properties"]["sources"]["items"]["enum"]
+    sources = [n for n in os.environ["SOURCES"].split(",") if n] if "SOURCES" in os.environ else allowed
     new = [{"blocking": blocking, "title": "Split", "text": "One fixed split",
-            "reopens": os.environ.get("REOPENS", "")}]
+            "reopens": os.environ.get("REOPENS", ""), "sources": sources}]
     output.write_text(json.dumps({"decision": decision, "summary": "Scope justified",
                                   "rechecks": rechecks, "new_findings": new}))
 print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "output_tokens": 5}}))
@@ -110,6 +113,8 @@ class ReviewTest(unittest.TestCase):
         self.invoke("verify", code=1)
         self.invoke("approve-auto", code=1)
         rev = self.invoke("plan")
+        # Persisted autonomous plan identifiers must survive a handoff to a human.
+        self.assertEqual(rev, "d52f66df9cd42df3f0c9b70a16498126e6b8a1afa71bed345fe1c49fb1c15f5d")
         self.assertEqual(rev, self.invoke("plan"))
         calls = self.records()
         self.assertEqual(len(calls), 3)
@@ -156,6 +161,42 @@ class ReviewTest(unittest.TestCase):
         self.invoke("approve-human", rev)
         self.invoke("verify")
         self.write("prior/success-criteria.md", "New inherited anchor")
+        self.invoke("verify", code=1)
+        self.assertEqual(len(self.records()), 3)
+
+    def test_human_can_approve_unchanged_autonomous_panel(self):
+        rev = self.invoke("plan")
+        self.invoke("approve-auto")
+        auto_path = self.run / "reviews/approval" / f"{rev}.json"
+        original = auto_path.read_bytes()
+
+        self.mode("interactive")
+        self.invoke("verify", code=1)
+        self.invoke("approve-auto", code=1)
+        self.assertEqual(self.invoke("approve-human", rev), rev)
+        self.assertEqual(self.invoke("verify"), rev)
+        self.assertEqual(auto_path.read_bytes(), original)
+        self.assertEqual(len(self.records()), 4)
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS")
+        self.invoke("evidence")
+        self.assertIn("Explicit approval of this revision.", self.records()[-1]["prompt"])
+
+        self.mode("autonomous")
+        self.assertEqual(self.invoke("verify"), rev)
+        self.assertEqual(auto_path.read_bytes(), original)
+
+    def test_human_handoff_requires_the_identical_reviewed_methods(self):
+        rev = self.invoke("plan")
+        self.mode("interactive")
+        self.write("success-criteria.md", "Use a different effect threshold.")
+        self.invoke("approve-human", rev, code=1)
+        self.invoke("verify", code=1)
+
+        self.write("success-criteria.md", "Effects beyond 2 percentage points count.")
+        self.assertEqual(self.invoke("approve-human", rev), rev)
+        self.write("state.md", (self.run / "state.md").read_text().replace("topic: calibration", "topic: another study"))
+        self.invoke("verify", code=1)
+        self.mode("autonomous")
         self.invoke("verify", code=1)
         self.assertEqual(len(self.records()), 3)
 
@@ -254,6 +295,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual([event["by"] for event in finding["events"]], ["reviewer", "hub", "reviewer"])
 
     def test_only_blocking_findings_withhold_a_draft(self):
+        self.env["RESEARCHER_MAX_REVIEW_ROUNDS"] = "5"
         self.draft("Draft one.")
         self.env.update(DECISION="revise", BLOCKING="false")
         revision = self.invoke("presentation")
@@ -272,7 +314,11 @@ class ReviewTest(unittest.TestCase):
         self.draft("Draft one.")
         self.invoke("presentation", code=3)
         self.draft("Draft two.")
-        last = self.invoke("presentation", code=3)
+        # The last round of the cycle still asks for revision: its exit is the stage's exit at the cap.
+        last = self.invoke("presentation", code=5)
+        self.assertIn("This is the last round", self.records()[-1]["prompt"])
+        self.assertEqual(self.invoke("presentation", code=5), last)
+        self.assertEqual(self.invoke("verify-presentation", code=5), last)
         self.draft("Draft three.")
         self.assertEqual(self.invoke("presentation", code=5), last)
         self.assertEqual(len(self.records()), 2)
@@ -282,6 +328,42 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(rounds[2]["cycle_reason"], "Titus asked for one more pass (mail 12)")
         self.invoke("presentation", "--new-cycle", "again", code=1)
         self.invoke("evidence", "--new-cycle", "no cap here", code=2)
+
+    def test_receipts_recorded_after_the_capped_reading_leave_the_draft_it_read(self):
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="1", DECISION="revise")
+        self.write("experiments/exp-f01/results.md", "Measured 2 pp on one pilot.")
+        self.draft("One pilot measured 2 pp.")
+        last = self.invoke("presentation", code=5)
+        # The runner's release-time evidence round adds its receipt to the presentation packet.
+        self.invoke("evidence", code=3)
+        calls = len(self.records())
+        self.assertEqual(self.invoke("presentation", code=5), last)
+        self.assertEqual(self.invoke("verify-presentation", code=5), last)
+        self.assertEqual(len(self.records()), calls)
+        report = json.loads(self.invoke("cap-findings"))
+        self.assertEqual(report["ids"], ["presentation-1", "evidence-1"])
+        self.assertIn("- **evidence-1** (Split)", report["markdown"])
+        self.assertIn("reviews/evidence/", report["markdown"])
+        self.assertIn("presentation-1 (Split); and, from the evidence review recorded after its last round, "
+                      "evidence-1 (Split)", report["notes"][0])
+        # A change to the draft itself is not the draft the reader read.
+        self.write("briefing.md", "One pilot measured 2 pp, edited after the last reading.")
+        self.invoke("verify-presentation", code=1)
+        self.assertEqual(self.invoke("presentation", code=5), last)
+        self.assertEqual(json.loads(self.invoke("cap-findings"))["ids"], [])
+
+    def test_an_approved_capped_reading_carries_the_findings_of_a_later_evidence_round(self):
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="1", DECISION="approve")
+        self.write("experiments/exp-f01/results.md", "Measured 2 pp on one pilot.")
+        self.draft("One pilot measured 2 pp.")
+        last = self.invoke("presentation")
+        self.env["DECISION"] = "revise"
+        self.invoke("evidence", code=3)
+        self.assertEqual(self.invoke("presentation"), last)
+        self.assertEqual(self.invoke("verify-presentation"), last)
+        report = json.loads(self.invoke("cap-findings"))
+        self.assertEqual(report["ids"], ["evidence-1"])
+        self.assertIn("The final reader approved this draft", report["markdown"])
 
     def test_plan_cap_exit_approves_the_last_reviewed_revision_once_restored(self):
         self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="1", DECISION="revise")
@@ -328,6 +410,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(events[1]["after_round"], 1)
 
     def test_a_settled_finding_reopens_only_as_a_linked_new_finding(self):
+        self.env["RESEARCHER_MAX_REVIEW_ROUNDS"] = "5"
         self.draft("Draft one.")
         self.env["DECISION"] = "revise"
         self.invoke("presentation", code=3)
@@ -356,9 +439,220 @@ class ReviewTest(unittest.TestCase):
             for finding in owners:
                 self.assertIn(f'"{finding}"', call["prompt"])
 
+    def revise_plan(self, text):
+        self.write("experiments/exp-f02/plan.md", text)
+        return self.invoke("plan")
+
+    def test_approver_revision_below_the_cap_starts_a_new_plan_cycle(self):
+        self.env["DECISION"] = "revise"
+        self.invoke("plan")
+        self.env["RECHECK"] = "resolved"
+        self.revise_plan("Repeat on a new split with a second seed.")
+        settled = [f["id"] for f in self.ledger("plan")["findings"]
+                   if f["events"][-1]["status"] == "resolved"]
+        self.assertEqual(settled, ["plan-1", "plan-2", "plan-3"])
+        self.invoke("approve-auto", code=3)
+        schema = self.records()[-1]["schema"]["properties"]["new_findings"]["items"]["properties"]
+        self.assertEqual(schema["reopens"]["enum"], ["", "plan-1", "plan-2", "plan-3"])
+        self.assertIn("Round 1 of at most 3", self.records()[-1]["prompt"])
+        self.assertEqual(self.ledger("plan")["pending_cycle"],
+                         "the automatic approver requested a revision (approval round 1)")
+        self.invoke("approve-auto", code=3)
+        self.invoke("respond", "approval", "approval-1", "fixed", "exp-f02 now names its second seed")
+        self.env["DECISION"] = "approve"
+        self.revise_plan("Repeat on a new split with a second and third seed.")
+        rounds = self.ledger("plan")["rounds"]
+        self.assertEqual([(r["round"], r["cycle"]) for r in rounds], [(1, 1), (2, 1), (3, 2)])
+        self.assertEqual(rounds[2]["cycle_reason"], "the automatic approver requested a revision (approval round 1)")
+        self.assertNotIn("pending_cycle", self.ledger("plan"))
+        revision = self.invoke("approve-auto")
+        self.assertEqual(self.invoke("verify"), revision)
+
+    def test_approver_revision_at_the_cap_admits_the_reviewed_revision(self):
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="2", DECISION="revise", RECHECK="open")
+        self.invoke("plan")
+        self.invoke("approve-auto", code=3)
+        self.invoke("respond", "approval", "approval-1", "limit", "Stated in exp-f02")
+        reviewed = self.revise_plan("Repeat on a new split with a second seed.")
+        self.assertEqual(self.invoke("approve-auto", code=5), reviewed)
+        self.assertIn("This is the last approval round", self.records()[-1]["prompt"])
+        calls = len(self.records())
+        self.assertEqual(self.invoke("approve-auto", code=5), reviewed)
+        self.assertEqual(self.invoke("verify"), reviewed)
+        self.assertNotIn("pending_cycle", self.ledger("plan"))
+        report = json.loads(self.invoke("cap-findings"))
+        self.assertEqual(report["ids"][:2], ["approval-1", "approval-2"])
+        self.assertIn("plan-1", report["ids"])
+        self.assertIn("Methods approval at its round cap", report["markdown"])
+        self.assertIn("approval-2 (Split)", report["notes"][0])
+        # The evidence critic is told why execution went ahead.
+        self.write("experiments/exp-f01/results.md", "Measured 2 pp on one pilot.")
+        self.invoke("evidence", code=3)
+        self.assertIn("still asked for revision in its last round", self.records()[-1]["prompt"])
+        # No further approval round: an edited plan must go back to the reviewed one.
+        self.write("experiments/exp-f02/plan.md", "Something else.")
+        self.invoke("verify", code=1)
+        self.assertEqual(len(self.records()), calls + 1)
+        # The approver's open findings are still listed for the report after the edit.
+        self.assertEqual(json.loads(self.invoke("cap-findings"))["ids"][:2], ["approval-1", "approval-2"])
+
+    def test_cap_findings_preserve_human_authority_after_an_automatic_cap(self):
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="1", DECISION="revise")
+        rev = self.invoke("plan")
+        self.assertEqual(self.invoke("approve-auto", code=5), rev)
+        self.mode("interactive")
+        self.invoke("verify", code=1)
+        self.assertEqual(self.invoke("approve-human", rev), rev)
+        self.assertEqual(self.invoke("verify"), rev)
+
+        report = json.loads(self.invoke("cap-findings"))
+        self.assertIn("Titus explicitly approved", report["markdown"])
+        self.assertIn("Titus explicitly approved", report["notes"][0])
+        self.assertNotIn("experiments ran", report["markdown"])
+        self.assertIn("approval-1", report["ids"])
+        self.assertIn("plan-1", report["ids"])
+
+        handoff = self.run / "reviews/approval" / f"{rev}.human.json"
+        saved = handoff.read_text()
+        self.mode("autonomous")
+        self.assertEqual(self.invoke("verify"), rev)
+        report = json.loads(self.invoke("cap-findings"))
+        self.assertIn("The cap permits autonomous execution", report["markdown"])
+        self.assertNotIn("Titus explicitly approved", report["markdown"])
+        self.mode("interactive")
+        handoff.write_text(saved.replace('"human"', '"auto"'))
+        self.invoke("verify", code=1)
+        report = json.loads(self.invoke("cap-findings"))
+        self.assertIn("Human approval could not be verified", report["markdown"])
+        self.assertNotIn("Titus explicitly approved", report["markdown"])
+        self.assertNotIn("experiments ran", report["markdown"])
+        self.assertIn("approval-1", report["ids"])
+
+    def test_a_stop_at_the_cap_still_stops(self):
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="1", DECISION="stop")
+        self.invoke("plan")
+        self.invoke("approve-auto", code=4)
+        self.invoke("verify", code=4)
+        self.assertEqual(json.loads(self.invoke("cap-findings"))["ids"], [])
+
+    def test_a_later_round_blocks_only_on_changed_material(self):
+        self.draft("Draft one.")
+        self.env["DECISION"] = "revise"
+        self.invoke("presentation", code=3)
+        self.invoke("respond", "presentation", "presentation-1", "fixed", "Reworded")
+        # Round 2: a new blocking finding on review-figures.json, which round 1 reviewed unchanged.
+        self.write("briefing.md", "Draft two.")
+        self.env.update(RECHECK="resolved", SOURCES="review-figures.json")
+        self.invoke("presentation")
+        prompt = self.records()[-1]["prompt"]
+        self.assertIn('"changed": ["briefing.md"]', prompt)
+        self.assertIn('"unchanged": [', prompt)
+        certified = self.ledger("presentation")["findings"][1]
+        event = certified["events"][-1]
+        self.assertEqual((certified["id"], event["blocking"], event["stated_blocking"]), ("presentation-2", False, True))
+        self.assertIn("certified range", event["certified"])
+        self.assertEqual(certified["sources"], ["review-figures.json"])
+        # Round 3: one on the changed briefing blocks; a re-check cannot make the certified one blocking.
+        self.write("briefing.md", "Draft three.")
+        self.env.update(RECHECK="open", SOURCES="briefing.md")
+        self.invoke("presentation", code=5)
+        findings = {f["id"]: f["events"][-1] for f in self.ledger("presentation")["findings"]}
+        self.assertFalse(findings["presentation-2"]["blocking"])
+        self.assertTrue(findings["presentation-3"]["blocking"])
+        # A finding that reopens a settled one blocks whatever its sources.
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="5", SOURCES="", REOPENS="presentation-1")
+        self.write("briefing.md", "Draft four.")
+        self.invoke("presentation", code=3)
+        self.assertTrue(self.ledger("presentation")["findings"][-1]["events"][-1]["blocking"])
+
+    def test_sources_must_name_reviewed_inputs(self):
+        self.draft("Draft one.")
+        self.env.update(DECISION="revise", SOURCES="no-such-file.md")
+        self.invoke("presentation", code=1)
+
+    def declined_run(self, rounds, cap=3):
+        """A run that an older rule stopped after `rounds` approval rounds asking for revision."""
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS=str(cap), DECISION="revise")
+        self.invoke("plan")
+        for n in range(rounds):
+            if n:
+                self.revise_plan(f"Repeat on a new split, revision {n}.")
+            revision = self.invoke("approve-auto", code=5 if n + 1 >= cap else 3)
+        self.write("methods-stop.md", "Stopped at the one-revision limit.")
+        self.write("audit/results-audit.md", "NO-EXPERIMENTS")
+        self.write("paper/paper.tex", "Protocol only.")
+        self.write("next-steps.md", "Apply the repairs.")
+        self.draft("Declined before execution.")
+        self.invoke("presentation", code=3)
+        self.write("success-criteria.md", "Edited by the report step.")
+        return revision
+
+    def test_reopen_supersedes_a_stop_from_the_old_revision_limit(self):
+        revision = self.declined_run(2)
+        calls = len(self.records())
+        result = json.loads(self.invoke("reopen-declined"))
+        self.assertTrue(result["reopened"])
+        self.assertEqual((result["revision"], result["approval_rounds"], result["at_cap"]), (revision, 2, False))
+        self.assertEqual(result["restored"], ["success-criteria.md"])
+        history = self.run / result["moved_to"]
+        for name in ("methods-stop.md", "briefing.md", "next-steps.md", "review-figures.json", "paper/paper.tex",
+                     "audit/results-audit.md"):
+            self.assertTrue((history / name).is_file(), name)
+            self.assertFalse((self.run / name).exists(), name)
+        self.assertIn("one-revision limit", (history / "README.md").read_text())
+        self.assertEqual((self.run / "success-criteria.md").read_text(), "Effects beyond 2 percentage points count.")
+        self.assertIn("approval round 2", self.ledger("plan")["pending_cycle"])
+        self.assertIn("superseded", self.ledger("presentation")["pending_cycle"])
+        # Step 8 takes the approver's last decision again: a revision below the cap.
+        self.assertEqual(self.invoke("approve-auto", code=3), revision)
+        self.assertEqual(len(self.records()), calls)
+        self.assertFalse(json.loads(self.invoke("reopen-declined"))["reopened"])
+
+    def test_reopen_at_the_cap_proceeds_with_the_reviewed_revision(self):
+        revision = self.declined_run(2, cap=2)
+        result = json.loads(self.invoke("reopen-declined"))
+        self.assertTrue(result["reopened"] and result["at_cap"])
+        self.assertNotIn("pending_cycle", self.ledger("plan"))
+        self.assertEqual(self.invoke("approve-auto", code=5), revision)
+        self.assertEqual(self.invoke("verify"), revision)
+
+    def test_reopen_leaves_a_stop_made_after_a_later_plan_review(self):
+        # The approver asks for a revision below the cap; the revised plan is reviewed
+        # in its new cycle, and the hub then stops for want of a feasible comparison.
+        self.env.update(RESEARCHER_MAX_REVIEW_ROUNDS="3", DECISION="revise")
+        self.invoke("plan")
+        self.invoke("approve-auto", code=3)
+        self.revise_plan("Repeat on a new split with a second seed.")
+        self.write("methods-stop.md", "No feasible comparison can answer the question.")
+        result = json.loads(self.invoke("reopen-declined"))
+        self.assertFalse(result["reopened"])
+        self.assertIn("revised and reviewed again after approval round 1", result["why"])
+        self.assertTrue((self.run / "methods-stop.md").is_file())
+        self.assertEqual((self.run / "experiments/exp-f02/plan.md").read_text(),
+                         "Repeat on a new split with a second seed.")
+        self.assertFalse((self.run / "superseded").exists())
+
+    def test_reopen_leaves_a_stated_stop_or_a_started_experiment(self):
+        self.declined_run(1)
+        self.write("literature/synthesis.md", "A review added after the approval.")
+        self.assertIn("does not keep (literature/synthesis.md)", json.loads(self.invoke("reopen-declined"))["why"])
+        (self.run / "literature/synthesis.md").unlink()
+        self.mode("interactive")
+        self.assertIn("not autonomous", json.loads(self.invoke("reopen-declined"))["why"])
+        self.mode("autonomous")
+        self.write("experiments/exp-f01/started", "")
+        self.assertIn("already started", json.loads(self.invoke("reopen-declined"))["why"])
+        (self.run / "experiments/exp-f01/started").unlink()
+        approval = self.ledger("approval")
+        approval["rounds"][-1]["decisions"]["auto"] = "stop"
+        self.write("reviews/approval/ledger.json", json.dumps(approval))
+        self.assertIn("not revise", json.loads(self.invoke("reopen-declined"))["why"])
+        self.assertTrue((self.run / "methods-stop.md").is_file())
+
     def test_receipts_recorded_before_the_ledger_still_verify(self):
         self.mode("interactive")
         revision = self.invoke("plan")
+        self.assertEqual(revision, "84fc56dd512d7a8851350cca492f29258598dc5d0e6fa69d16cb97f326a1aca7")
         path = self.run / "reviews/plan" / f"{revision}.json"
         receipt = json.loads(path.read_text())
         for report in receipt["reviews"]:
@@ -366,3 +660,35 @@ class ReviewTest(unittest.TestCase):
         path.write_text(json.dumps(receipt))
         self.invoke("approve-human", revision)
         self.assertEqual(self.invoke("verify"), revision)
+
+    def test_measurement_repair_requires_a_valid_prior_results_record(self):
+        revision = self.invoke("plan")
+        self.write("experiments/exp-f02/results.md", "## Verdict: PASS\n")
+        self.invoke("approve-auto")
+        self.write("experiments/exp-f01/results.md", "## Verdict: INCONCLUSIVE\n")
+        self.write("audit/results-audit.md", "The retained measurements could not answer the question.\n")
+        receipt_path = self.run / "reviews" / "approval" / f"{revision}.json"
+        approved_receipt = receipt_path.read_text()
+        receipt = json.loads(approved_receipt)
+        key = "results_already_present"
+        self.assertEqual(receipt[key], ["exp-f02"])
+        del receipt[key]
+        malformed = (
+            {}, {key: None}, {key: {"exp-f01": False}}, {key: [4]},
+            {key: ["exp-unreviewed"]}, {key: ["exp-f02", "exp-f02"]},
+        )
+        helper = SCRIPT.with_name("measurement_repair.py")
+        for fields in malformed:
+            with self.subTest(fields=fields):
+                receipt_path.write_text(json.dumps(receipt | fields))
+                self.invoke("verify")
+                result = subprocess.run([sys.executable, helper, self.run, "--reserve", "exp-f01"],
+                                        env=self.env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+                self.assertIn("methods approval lacks a valid prior-results record", result.stderr)
+                self.assertFalse((self.run / "audit" / "measurement-repair").exists())
+        self.invoke("evidence")
+        receipt_path.write_text(approved_receipt)
+        result = subprocess.run([sys.executable, helper, self.run, "--reserve", "exp-f01"],
+                                env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))

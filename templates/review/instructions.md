@@ -18,10 +18,11 @@ order of consequence.
 Mark a finding blocking only when, left as it is, the material is not fit for
 the stage under review:
 
-- plan: the experiments as written could not answer the motivating question,
-  would fix the conclusion by construction, contradict themselves, or cannot be
-  carried out (for example a rule no data can satisfy, or a cost or stopping
-  bound that cannot hold);
+- plan: the science as written could not answer the motivating question: it
+  would fix the conclusion by construction, leaves a strong rival explanation
+  with no distinguishing control, leaks the data the verdict is drawn from into
+  the choices made before it, contradicts itself in its conditions, measure,
+  pass mark or stopping rule, or cannot fit its stated time and budget;
 - approval: as for plan, for the decision whether these experiments may start;
 - evidence: a reported number does not follow from the records, a claim is
   stronger than the records support and is not qualified, or a deviation,
@@ -30,6 +31,18 @@ the stage under review:
   audited evidence, a figure that misstates what it shows or cannot be read,
   documents that contradict each other, or a missing statement that work is
   pilot-only, unrun or unaudited.
+
+At the plan and approval stages, implementation is never blocking: code,
+tool and API calls, response fields, retries, rate limits, batching, timing
+arithmetic within an experiment, files, locks, manifests, logging, and test
+fixtures for any of these. The experiment agent settles these during execution
+and records what it changed. Raise one only where it threatens the science, as
+that science finding. A plan contains no implementation rules; do not ask for
+any.
+
+The request's header says how many of your new findings in a round can block.
+List the most consequential first; the hub records any further blocking one as
+non-blocking.
 
 Every other finding is non-blocking: a limitation the material already states,
 which narrows the conclusion without invalidating it; a further check, seed or

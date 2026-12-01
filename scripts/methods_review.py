@@ -55,7 +55,8 @@ from methods_amendment import REPORT_FILES, REQUEST, current_amendment, history_
 from researcher_files import atomic_write, digest, file_digest, write_json
 from researcher_lib import (MEASUREMENT_REPAIR_DIR, RUN_CONFIG_FILE, VALID_VERDICTS, log, parse_verdict,
                             read_frontmatter, replace_state_fields, scan_experiments)
-from review_ledger import DISPOSITIONS, RECEIPT_FINDING_KEYS, STAGES, Ledger, REVIEWS, comparison_scope
+from review_ledger import (DISPOSITIONS, MAX_NEW_BLOCKING, RECEIPT_FINDING_KEYS, STAGES, Ledger, REVIEWS,
+                           comparison_scope)
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "templates" / "review"
@@ -90,6 +91,8 @@ CONTEXT_STAGES = {"plan": ("plan",), "approval": ("plan", "approval"),
 LOG_EXCERPT_BYTES = 32768
 # Text budget for the human decision, including examples for all experiments.
 BRIEF_WORDS = 750
+# Text budget for each reviewed experiment plan, which holds the science only (docs/WORKFLOW.md Step 6).
+PLAN_WORDS = 600
 
 
 def json_bytes(value) -> bytes:
@@ -197,7 +200,7 @@ def packet(run: Path, phase: str) -> Packet:
             if original_criteria.read_bytes() != (run / "success-criteria.md").read_bytes():
                 raise ValueError("a methods amendment must retain the original success criteria")
             required.extend([REQUEST, "fresh-lockbox-plan.md"])
-        optional.extend(["literature/synthesis.md", "novelty-assessment.md", "challenge/kb-lessons.md"])
+        optional.extend(["literature/synthesis.md", "novelty-assessment.md", "challenge/kb-lessons.md", "tool-check.md"])
     if phase == "evidence":
         if not completed:
             raise ValueError("no completed experiment to review")
@@ -389,7 +392,8 @@ def commission(stage: str, actor: str, run: Path, p: Packet, config: ReviewSetti
     if unanswered:
         log(f"WARNING: no hub response recorded for open blocking findings: {', '.join(unanswered)}")
     in_cycle = 1 if new_cycle else ledger.rounds_in_cycle() + 1
-    header = f"Review stage: {stage}. Ledger round {len(ledger.rounds) + 1}."
+    header = (f"Review stage: {stage}. Ledger round {len(ledger.rounds) + 1}. At most {MAX_NEW_BLOCKING} of "
+              "your new findings in this round can block, the first ones you list.")
     if stage in CAPPED_STAGES:
         header += f" Round {in_cycle} of at most {config.max_rounds} in this review cycle."
         if stage in LAST_ROUND and in_cycle >= config.max_rounds:
@@ -429,14 +433,17 @@ def commission(stage: str, actor: str, run: Path, p: Packet, config: ReviewSetti
             report["stated_decision"] = response["decision"]
         reports.append(report)
     blocking = [f["id"] for f in ledger.open_blocking()]
-    certified = [f["id"] for r in reports for f in r["findings"] if f.get("certified")]
+    demoted: dict[str, list[str]] = {}
+    for r in reports:
+        for f in r["findings"]:
+            if f.get("demoted"):
+                demoted.setdefault(f["demoted"], []).append(f["id"])
     log(f"{stage} ledger round {len(ledger.rounds)}: "
         + ", ".join(f"{r['role']} {r['decision']}" + (f" (stated {r['stated_decision']})" if "stated_decision" in r else "")
                     for r in reports)
         + f"; open blocking findings: {', '.join(blocking) or 'none'}")
-    if certified:
-        log(f"Recorded as non-blocking, on inputs an earlier {stage} round reviewed unchanged (the certified "
-            f"range): {', '.join(certified)}")
+    for reason, ids in demoted.items():
+        log(f"Recorded as non-blocking, although the reviewer marked them blocking ({reason}): {', '.join(ids)}")
     if stage in CAPPED_STAGES and in_cycle >= config.max_rounds:
         log(f"NOTE: this was the last round of the {stage} review cycle. Take the stage's exit on this revision "
             "without editing its inputs (docs/WORKFLOW.md, Review Ledger).")
@@ -861,6 +868,8 @@ def run_action(action: str, run: Path, approved_revision: str | None, new_cycle:
             ledger = Ledger.load(run, phase)
             if phase in CAPPED_STAGES and not new_cycle and ledger.rounds_in_cycle() >= config.max_rounds:
                 return round_cap_reached(ledger, config.max_rounds)
+            if phase == "plan":
+                check_plan_length(p)
             reviews = commission(phase, actor, run, p, config, ledger, new_cycle)
             if (phase == "approval" and reviews[0]["decision"] == "revise"
                     and ledger.rounds_in_cycle() < config.max_rounds):
@@ -1203,6 +1212,16 @@ def respond(run: Path, stage: str, finding: str, disposition: str, note: str) ->
     ledger.save()
     log(f"Recorded the response {disposition} to {finding} in the {stage} review ledger")
     return 0
+
+
+def check_plan_length(p: Packet) -> None:
+    """Refuse to commission a review of an experiment plan longer than PLAN_WORDS."""
+    long = {name: len(text.split()) for name, text in p.documents.items()
+            if name.startswith("experiments/") and name.endswith("/plan.md") and len(text.split()) > PLAN_WORDS}
+    if long:
+        raise ValueError(f"an experiment plan holds only the science, in at most {PLAN_WORDS} words "
+                         "(docs/WORKFLOW.md Step 6); implementation belongs in the experiment's code: "
+                         + ", ".join(f"{name} has {words}" for name, words in long.items()))
 
 
 def check_brief(run: Path) -> int:

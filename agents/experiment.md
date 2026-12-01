@@ -29,7 +29,9 @@ You will be given:
 - The run directory path for output
 - The pre-flight tooling: `<plugin-root>/scripts/preflight_checks.py` (standard library only; run it with any python3) and the record template `<plugin-root>/templates/preflight.md`
 
-Read the approved plan and the execution section of `docs/SCIENTIFIC-REPORTING.md` before beginning. The hub verifies approval before dispatch. If implementation requires changing a condition, split, checkpoint rule, primary outcome or stopping rule, give the hub the proposed amendment and stop. Record which outcomes anyone has already seen.
+Read the approved plan and the execution section of `docs/SCIENTIFIC-REPORTING.md` before beginning. The hub verifies approval before dispatch. If implementation requires changing a condition, split, checkpoint rule, primary outcome, pass mark or stopping rule, give the hub the proposed amendment and stop. Record which outcomes anyone has already seen.
+
+Everything else is implementation, and it is yours to decide: code, tool and API calls, response fields, retries, rate limits, batching, timing, files and logging. When a tool behaves differently from what the plan assumed, make the planned measurement another way that serves the same purpose, record the change under `Deviations` and carry on. A rule in the plan about how a tool behaves is implementation, even when the plan calls it binding. For example, if the plan requires a field the provider does not return, verify the same fact from a source that does report it.
 
 ## Process
 
@@ -67,7 +69,9 @@ Read the approved plan and the execution section of `docs/SCIENTIFIC-REPORTING.m
    Count them and apply the approved missingness rule. Never score a label
    guessed from a partial, malformed or coerced response.
 
-   A check that fails and cannot be fixed within the budget makes the verdict `INCONCLUSIVE`: the experiment cannot answer its question, and that is what you report.
+   A check that no implementation change can fix within the budget makes the verdict `INCONCLUSIVE`: the experiment cannot answer its question, and that is what you report.
+
+   A readiness check of a grader or other instrument passes at or above the floor its plan gives. Below the target, state the shortfall: results that depend on it are provisional.
 
 5. **Run the experiment**:
    - Execute the code
@@ -97,9 +101,9 @@ Three artefacts persist for the results auditor: the full run log at `experiment
 
 ## Verdict: <PASS | FAIL | INCONCLUSIVE>
 
-<!-- INCONCLUSIVE = the pipeline or the measurement could not answer the
-question (a pre-flight check failed and could not be fixed, or the method run
-is not the spec'd method). It is neither a pass nor a negative result. -->
+<!-- INCONCLUSIVE = the planned measurement could not be made (a pre-flight
+check failed and no implementation change within the budget fixed it, or the
+method run is not the spec'd method). It is neither a pass nor a negative result. -->
 
 ## Setup
 - Environment: <Python version, key packages, etc.>
@@ -132,6 +136,9 @@ is not the spec'd method). It is neither a pass nor a negative result. -->
 
 ### Analysis
 <2-3 paragraph analysis of what the results mean>
+
+## Deviations
+- <each implementation change from the plan or from what it assumed: what changed, why, and what the measurement still establishes; "none" if none>
 
 ## Unexpected Observations
 - <anything surprising or noteworthy>

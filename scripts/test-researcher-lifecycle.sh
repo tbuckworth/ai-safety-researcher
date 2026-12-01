@@ -168,6 +168,9 @@ export MOCK_REVIEW_HELPER="${REPO_DIR}/scripts/methods_review.py"
 
 ln -s mock-review "${MOCK_BIN}/codex"
 export RESEARCHER_CODEX_BIN="${MOCK_BIN}/codex"
+# The cases set their own review round cap rather than inherit the deployment default;
+# a case that tests another cap passes it to run_researcher or the helper.
+export RESEARCHER_MAX_REVIEW_ROUNDS=3
 
 cat > "${MOCK_BIN}/claude" <<'MOCK_PROVIDER'
 #!/usr/bin/env bash

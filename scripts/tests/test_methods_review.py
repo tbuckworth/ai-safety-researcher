@@ -27,7 +27,7 @@ if "BAD_RESPONSE" in os.environ:
     output.write_text("{}")
 else:
     # Re-check every finding the schema requires, as a real reviewer must, and
-    # raise one new finding: blocking unless the stated decision is approve.
+    # raise NEW_COUNT new findings (one by default): blocking unless the stated decision is approve.
     decision = os.environ.get("DECISION", "approve")
     rechecks = {finding: {"status": os.environ.get("RECHECK", "resolved"), "blocking": True, "text": "Re-checked."}
                 for finding in schema["properties"]["rechecks"]["required"]}
@@ -35,10 +35,12 @@ else:
     # The finding's sources: SOURCES (comma-separated), else every reviewed input.
     allowed = schema["properties"]["new_findings"]["items"]["properties"]["sources"]["items"]["enum"]
     sources = [n for n in os.environ["SOURCES"].split(",") if n] if "SOURCES" in os.environ else allowed
-    new = [{"blocking": blocking, "title": "Split", "text": "One fixed split",
-            "reopens": os.environ.get("REOPENS", ""), "sources": sources}]
+    new = [{"blocking": blocking, "title": "Split" if i == 0 else f"Split {i + 1}", "text": "One fixed split",
+            "reopens": os.environ.get("REOPENS", ""), "sources": sources}
+           for i in range(int(os.environ.get("NEW_COUNT", "1")))]
     if "comparisons" in schema["properties"]["new_findings"]["items"]["properties"]:
-        new[0]["comparisons"] = os.environ.get("COMPARISONS", "*").split(",")
+        for finding in new:
+            finding["comparisons"] = os.environ.get("COMPARISONS", "*").split(",")
     output.write_text(json.dumps({"decision": decision, "summary": "Scope justified",
                                   "rechecks": rechecks, "new_findings": new}))
 print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 20, "output_tokens": 5}}))
@@ -61,7 +63,9 @@ class ReviewTest(unittest.TestCase):
         self.binary = Path(temporary.name) / "codex"
         self.binary.write_text(PROVIDER)
         self.binary.chmod(0o700)
-        self.env = dict(os.environ, RESEARCHER_CODEX_BIN=str(self.binary), CALLS=str(self.calls))
+        # The tests set their own round cap rather than inherit the deployment default.
+        self.env = dict(os.environ, RESEARCHER_CODEX_BIN=str(self.binary), CALLS=str(self.calls),
+                        RESEARCHER_MAX_REVIEW_ROUNDS="3")
 
     def mode(self, mode):
         self.write("state.md", f"---\nmode: {mode}\nrun_id: demo\ntopic: calibration\n---\n")
@@ -707,6 +711,30 @@ class ReviewTest(unittest.TestCase):
         self.invoke("verify", code=4)
         self.assertEqual(json.loads(self.invoke("cap-findings"))["ids"], [])
 
+    def test_a_reviewer_blocks_on_at_most_three_new_findings_a_round(self):
+        self.env.update(DECISION="revise", NEW_COUNT="5")
+        self.invoke("plan")
+        findings = [f for f in self.ledger("plan")["findings"] if f["role"] == "pre-mortem"]
+        events = [f["events"][-1] for f in findings]
+        self.assertEqual([e["blocking"] for e in events], [True, True, True, False, False])
+        self.assertTrue(all(e["stated_blocking"] for e in events[3:]))
+        self.assertIn("at most that many new findings", events[3]["demoted"])
+        self.assertIn("At most 3 of your new findings in this round can block", self.records()[0]["prompt"])
+        receipt = json.loads(next((self.run / "reviews" / "plan").glob("[0-9a-f]*.json")).read_text())
+        self.assertEqual({r["decision"] for r in receipt["reviews"]}, {"revise"})
+
+    def test_a_plan_longer_than_the_science_budget_is_not_reviewed(self):
+        self.write("experiments/exp-f02/plan.md", "word " * 601)
+        proc = subprocess.run([sys.executable, SCRIPT, "plan", self.run], env=self.env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("experiments/exp-f02/plan.md has 601", proc.stderr)
+        self.assertEqual(self.records(), [])
+        self.write("experiments/exp-f02/plan.md", "word " * 600)
+        self.write("tool-check.md", "The grader API echoes the model alias.")
+        self.invoke("plan")
+        self.assertEqual(len(self.records()), 3)
+        self.assertIn("The grader API echoes the model alias.", self.records()[0]["prompt"])
+
     def test_a_later_round_blocks_only_on_changed_material(self):
         self.draft("Draft one.")
         self.env["DECISION"] = "revise"
@@ -722,7 +750,7 @@ class ReviewTest(unittest.TestCase):
         certified = self.ledger("presentation")["findings"][1]
         event = certified["events"][-1]
         self.assertEqual((certified["id"], event["blocking"], event["stated_blocking"]), ("presentation-2", False, True))
-        self.assertIn("certified range", event["certified"])
+        self.assertIn("certified range", event["demoted"])
         self.assertEqual(certified["sources"], ["review-figures.json"])
         # Round 3: one on the changed briefing blocks; a re-check cannot make the certified one blocking.
         self.write("briefing.md", "Draft three.")

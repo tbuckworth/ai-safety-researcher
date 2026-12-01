@@ -20,8 +20,11 @@ A round certifies what it reviewed (docs/WORKFLOW.md, the certified range): a
 new finding in a later round of a stage (in any cycle) blocks only when one of
 its sources (the reviewed inputs it concerns) changed since the round that last
 reviewed it, or when it reopens a settled finding. Otherwise it is recorded as
-non-blocking (``certified``), and so is a re-check that would turn a
-non-blocking finding into a blocking one on unchanged material.
+non-blocking, and so is a re-check that would turn a non-blocking finding
+into a blocking one on unchanged material. A reviewer's new blocking findings
+beyond the first ``MAX_NEW_BLOCKING`` of a round, listed in order of
+consequence, are also recorded as non-blocking. Each such finding keeps the
+reviewer's flag as ``stated_blocking`` and the reason as ``demoted``.
 """
 from __future__ import annotations
 
@@ -42,9 +45,13 @@ FIRST_CYCLE_REASON = "first review of this stage"
 # a new finding also names its "sources".
 RECEIPT_FINDING_KEYS = frozenset({"id", "status", "blocking", "title", "text"})
 NEW_FINDING_KEYS = frozenset({"blocking", "title", "text", "reopens", "sources", "comparisons"})
+# A round blocks on at most this many new findings from each reviewer; methods_review.py tells reviewers the number.
+MAX_NEW_BLOCKING = 3
 # Why a finding a reviewer marked blocking was recorded as non-blocking.
 CERTIFIED = ("its sources were all reviewed unchanged in an earlier round of this stage, and it reopens no "
              "settled finding: a later round blocks only on material changed since it was reviewed (certified range)")
+BEYOND_BLOCKING_CAP = (f"the reviewer had already raised {MAX_NEW_BLOCKING} new blocking findings this round, listed "
+                       "in order of consequence: a round blocks on at most that many new findings from each reviewer")
 
 
 def comparison_scope(finding: dict) -> list[str]:
@@ -253,7 +260,8 @@ class Ledger:
         first round: nothing is certified yet). A new blocking finding that reopens
         no settled finding and names none of them among its sources is recorded as
         non-blocking, as is a re-check that would make a non-blocking finding
-        blocking when none of its sources changed (the certified range)."""
+        blocking when none of its sources changed (the certified range), and any
+        new blocking finding of a reviewer after its first MAX_NEW_BLOCKING."""
         number = len(self.rounds) + 1
         reason = cycle_reason or self.pending_cycle or (FIRST_CYCLE_REASON if not self.rounds else None)
         self.pending_cycle = None
@@ -262,15 +270,20 @@ class Ledger:
         if reason:
             entry["cycle_reason"] = reason
 
+        def demoted(reason: str) -> dict:
+            """A finding the reviewer marked blocking, recorded as non-blocking for `reason`."""
+            return {"blocking": False, "stated_blocking": True, "demoted": reason}
+
         def certified(blocking: bool, sources: list[str]) -> dict:
             """What a reviewer's blocking flag records: blocking stays blocking only on changed material."""
             if blocking and changed is not None and not set(sources) & changed:
-                return {"blocking": False, "stated_blocking": True, "certified": CERTIFIED}
+                return demoted(CERTIFIED)
             return {"blocking": blocking}
 
         stated = []
         for role, response in reports:
             findings = []
+            new_blocking = 0
             for finding_id, check in response["rechecks"].items():
                 finding = self.find(finding_id)
                 flag = {"blocking": check["blocking"]}
@@ -283,6 +296,10 @@ class Ledger:
             for new in response["new_findings"]:
                 finding_id = f"{self.stage}-{len(self.findings) + 1}"
                 flag = {"blocking": new["blocking"]} if new["reopens"] else certified(new["blocking"], new["sources"])
+                if flag["blocking"]:
+                    new_blocking += 1
+                    if new_blocking > MAX_NEW_BLOCKING:
+                        flag = demoted(BEYOND_BLOCKING_CAP)
                 self.findings.append({"id": finding_id, "role": role, "title": new["title"], "reopens": new["reopens"],
                                       "sources": new["sources"], "comparisons": new["comparisons"],
                                       "events": [{"by": "reviewer", "round": number, "status": "open",

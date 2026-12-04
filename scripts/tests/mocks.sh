@@ -160,6 +160,7 @@ MOCK_NEXT_STEPS_WRITER
 # approver decides the next word of MOCK_APPROVER_DECISIONS (space-separated, one
 # per round, counted in the file MOCK_APPROVER_COUNTER; approve once they run out).
 # Every other reviewer approves. A new finding's sources are every reviewed input.
+# Asked `features list`, mock-review lists every feature a review switches off.
 # mock-methods is the planning hub of steps 6, 8, 9 and 11. At Step 8 it acts on
 # the approver's exit as commands/researcher-auto-step.md says (or, with
 # MOCK_OLD_RULE=true, as the former one-revision rule did); a step that sets a
@@ -175,6 +176,13 @@ install_mock_reviews() {
     cat > "${bin}/mock-review" <<'MOCK_REVIEW'
 #!/usr/bin/env bash
 set -euo pipefail
+# `codex features list`: the features a review switches off, as Codex lists them.
+if [ "${1:-}" = features ] && [ "${2:-}" = list ]; then
+    printf '%-37s%-19s%s\n' multi_agent stable true multi_agent_v2 stable false shell_tool stable true \
+        unified_exec stable true apps stable true plugins stable true hooks stable true goals stable true \
+        view_image stable true
+    exit 0
+fi
 output=""
 schema=""
 while [ "$#" -gt 0 ]; do

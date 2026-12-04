@@ -15,6 +15,15 @@ PROVIDER = """#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
+# The Codex features this CLI release has (FEATURES, comma-separated), listed as
+# `codex features list` lists them. Like Codex, it refuses to disable any other.
+features = os.environ.get("FEATURES", "multi_agent,multi_agent_v2,shell_tool,unified_exec,apps,plugins,hooks,goals,view_image").split(",")
+if args[:2] == ["features", "list"]:
+    print("\\n".join(f"{name:<37}stable             true" for name in features))
+    sys.exit(0)
+for flag, name in zip(args, args[1:]):
+    if flag == "--disable" and name not in features:
+        sys.exit(f"Error: Unknown feature flag: {name}")
 prompt = sys.stdin.read()
 output = Path(args[args.index("--output-last-message") + 1])
 schema = json.loads(Path(args[args.index("--output-schema") + 1]).read_text())
@@ -90,6 +99,17 @@ class ReviewTest(unittest.TestCase):
     def draft(self, text):
         self.write("briefing.md", text)
         self.write("review-figures.json", '{"figures":[],"reason":"Text-only briefing."}')
+
+    def test_reviews_switch_off_only_the_features_the_reviewer_cli_has(self):
+        # Codex 0.145.0 has no view_image feature, and refuses to disable a feature it lacks.
+        self.env["FEATURES"] = "multi_agent,multi_agent_v2,shell_tool,unified_exec,apps,plugins,hooks,goals"
+        self.invoke("plan")
+        self.assertTrue(self.records())
+        for call in self.records():
+            args = call["args"]
+            disabled = [name for flag, name in zip(args, args[1:]) if flag == "--disable"]
+            self.assertEqual(disabled, ["multi_agent", "multi_agent_v2", "shell_tool", "unified_exec", "apps", "plugins",
+                                        "hooks", "goals"])
 
     def test_a_scoped_objection_leaves_an_unchanged_approved_comparison_eligible(self):
         self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":["exp-f01"]}')

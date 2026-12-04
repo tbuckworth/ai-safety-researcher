@@ -327,6 +327,22 @@ def check_report(report: dict) -> None:
         raise ValueError("review findings: expected ledger findings, or text in a receipt that predates them")
 
 
+# The Codex features that would give a reviewer tools, agents or side effects. A review
+# switches off each one its CLI release has; an older release lacks some (Codex 0.145.0 has
+# no view_image) and refuses to disable a feature it does not have.
+REVIEWER_FEATURES_OFF = ("multi_agent", "multi_agent_v2", "shell_tool", "unified_exec",
+                         "apps", "plugins", "hooks", "goals", "view_image")
+
+
+def cli_features(binary: str) -> set[str]:
+    """The feature names the Codex CLI `binary` has: the first column of `features list`."""
+    listing = subprocess.run([binary, "features", "list"], text=True, stdout=subprocess.PIPE, check=True).stdout
+    names = {line.split()[0] for line in listing.splitlines() if line.strip()}
+    if not names:
+        raise ValueError(f"{binary} features list printed no features")
+    return names
+
+
 def review(prompt_name: str, p: Packet, config: ReviewSettings, schema: dict, context: list[str]) -> dict:
     """One reviewer's raw response to packet `p`, with the call's model, time and usage.
     `context` holds the prompt's review stage, round and ledger sections."""
@@ -345,9 +361,13 @@ def review(prompt_name: str, p: Packet, config: ReviewSettings, schema: dict, co
                 "--model", config.model, "-c", f"model_reasoning_effort={json.dumps(config.effort)}",
                 "-c", 'web_search="disabled"', "--json",
                 "--output-schema", str(schema_file), "--output-last-message", str(answer)]
-        for feature in ("multi_agent", "multi_agent_v2", "shell_tool", "unified_exec",
-                        "apps", "plugins", "hooks", "goals", "view_image"):
-            args.extend(["--disable", feature])
+        known = cli_features(config.binary)
+        absent = [feature for feature in REVIEWER_FEATURES_OFF if feature not in known]
+        if absent:
+            log(f"The reviewer CLI has no feature {', '.join(absent)} to switch off")
+        for feature in REVIEWER_FEATURES_OFF:
+            if feature in known:
+                args.extend(["--disable", feature])
         for figure in p.figures:
             args.extend(["--image", str(figure)])
         log(f"Reviewing {prompt_name} with {config.model} ({config.effort})")

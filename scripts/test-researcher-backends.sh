@@ -29,7 +29,7 @@ cat > "${MOCK_BIN}/mock-provider" <<'MOCK_PROVIDER'
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ " $* " == *" --output-last-message "* ]]; then
+if [[ " $* " == *" --output-last-message "* ]] || [ "${1:-} ${2:-}" = "features list" ]; then
     exec "$(dirname "$0")/mock-review" "$@"
 fi
 prompt=$(cat)

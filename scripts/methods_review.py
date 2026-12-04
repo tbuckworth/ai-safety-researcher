@@ -329,17 +329,22 @@ def check_report(report: dict) -> None:
 
 # The Codex features that would give a reviewer tools, agents or side effects. A review
 # switches off each one its CLI release has; an older release lacks some (Codex 0.145.0 has
-# no view_image) and refuses to disable a feature it does not have.
+# no view_image) and refuses to disable a feature it does not have. Every release has the
+# shell and agent features, so a listing without them is misread, and no review runs on it.
 REVIEWER_FEATURES_OFF = ("multi_agent", "multi_agent_v2", "shell_tool", "unified_exec",
                          "apps", "plugins", "hooks", "goals", "view_image")
+REVIEWER_FEATURES_EVERY_RELEASE = ("multi_agent", "shell_tool", "unified_exec")
 
 
 def cli_features(binary: str) -> set[str]:
     """The feature names the Codex CLI `binary` has: the first column of `features list`."""
-    listing = subprocess.run([binary, "features", "list"], text=True, stdout=subprocess.PIPE, check=True).stdout
+    listing = subprocess.run([binary, "features", "list"], text=True, stdout=subprocess.PIPE, check=True,
+                             stdin=subprocess.DEVNULL, timeout=60).stdout
     names = {line.split()[0] for line in listing.splitlines() if line.strip()}
-    if not names:
-        raise ValueError(f"{binary} features list printed no features")
+    missing = [name for name in REVIEWER_FEATURES_EVERY_RELEASE if name not in names]
+    if missing:
+        raise ValueError(f"{binary} features list does not name {', '.join(missing)}, "
+                         "so the reviewer's tools could not be switched off")
     return names
 
 

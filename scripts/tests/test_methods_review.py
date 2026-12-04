@@ -111,6 +111,11 @@ class ReviewTest(unittest.TestCase):
             self.assertEqual(disabled, ["multi_agent", "multi_agent_v2", "shell_tool", "unified_exec", "apps", "plugins",
                                         "hooks", "goals"])
 
+    def test_no_review_runs_when_the_cli_does_not_list_its_shell_feature(self):
+        self.env["FEATURES"] = "multi_agent,unified_exec,apps"
+        self.invoke("plan", code=1)
+        self.assertEqual(self.records(), [])
+
     def test_a_scoped_objection_leaves_an_unchanged_approved_comparison_eligible(self):
         self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":["exp-f01"]}')
         self.invoke("plan")

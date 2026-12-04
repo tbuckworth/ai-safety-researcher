@@ -191,6 +191,16 @@ step=${argument%%|*}
 run_dir=${argument#*|}
 state_file="${run_dir}/state.md"
 echo "$step" >> "$MOCK_STEPS_LOG"
+if [ -n "${MOCK_PROMPT_DIR:-}" ]; then
+    mkdir -p "$MOCK_PROMPT_DIR"
+    printf '%s\n' "$prompt" > "${MOCK_PROMPT_DIR}/step-${step}.prompt"
+fi
+
+if [ "${MOCK_SLOW_AT_STEP:-}" = "$step" ]; then
+    # The step is still working when the runner stops it.
+    echo "Working on step ${step}..."
+    exec sleep 300
+fi
 
 if [ "${MOCK_LIMIT_AT_STEP:-}" = "$step" ]; then
     # The headless CLI's limit notice, printed as the final line with exit 0.
@@ -1155,6 +1165,52 @@ assert_eq "$RC" "4" "exit code"
 assert_eq "$(field status "${OUT}/2026-01-02-early")" "timed_out" "status"
 assert_eq "$(field final_outcome "${OUT}/2026-01-02-early")" "failed" "final_outcome"
 [ ! -s "${CASE_DIR}/steps.log" ] || fail "a step ran after the timeout"; ok
+
+# =============================================================================
+# 5b. Each step's prompt gives its share of the time budget, and a step still
+#     running when the report's time comes is stopped, not retried, and the
+#     report starts (docs/WORKFLOW.md, Time Budget). A 40 s budget keeps 18% for
+#     the report, so the audit is stopped about 33 s after the launch.
+# =============================================================================
+new_case report-time-stops-a-step
+write_run 2026-01-02-report-time 9 experiments_complete
+mkdir -p "${OUT}/2026-01-02-report-time/experiments/exp-001"
+printf '## Component Tested\nX\n\n## Verdict: FAIL\n' > "${OUT}/2026-01-02-report-time/experiments/exp-001/results.md"
+printf '| method-fidelity | PASS | t |\n' > "${OUT}/2026-01-02-report-time/experiments/exp-001/preflight.md"
+LAUNCHED=$(date +%s)
+run_researcher RESEARCHER_TIMEOUT_SECONDS=40 MOCK_SLOW_AT_STEP=10 MOCK_PROMPT_DIR="${CASE_DIR}/prompts" \
+    RESEARCHER_SKIP_PUBLISH=true -- "Ignored topic"
+[ "$RC" = 0 ] || { cat "${CASE_DIR}/stdout.log"; fail "exit $RC"; }
+RUN="${OUT}/2026-01-02-report-time"
+[ $(( $(date +%s) - LAUNCHED )) -lt 120 ] || fail "the audit was not stopped at the report's time"; ok
+assert_eq "$(tr '\n' ' ' < "${CASE_DIR}/steps.log")" "10 11 " "steps run (audit stopped once, report compiled)"
+assert_grep "Step 10 stopped unfinished: the report starts at" "${CASE_DIR}/stdout.log"
+assert_eq "$(field status "$RUN")" "complete" "status"
+assert_eq "$(field timed_out "$RUN")" "true" "timed_out"
+assert_grep '^deadline: "20[0-9-]+T[0-9:]+Z"$' "${RUN}/state.md"
+assert_grep "Step 10's share is [0-9]+ minutes: end it by" "${CASE_DIR}/prompts/step-10.prompt"
+assert_grep "the runner stops any step still running and starts the report" "${CASE_DIR}/prompts/step-10.prompt"
+assert_grep "Step 11's share is [0-9]+ minutes" "${CASE_DIR}/prompts/step-11.prompt"
+
+new_case unreadable-time-budget-stops-the-step
+# The runner restores the deadline after every session, so only a failing time-budget command leaves
+# a step without its budget; a python3 ahead of the real one on PATH makes that one command fail.
+mkdir -p "${CASE_DIR}/failbin"
+cat > "${CASE_DIR}/failbin/python3" <<FAIL_PYTHON
+#!/usr/bin/env bash
+for arg in "\$@"; do
+    [ "\$arg" = time-budget ] && { echo "time-budget: injected failure" >&2; exit 2; }
+done
+exec $(command -v python3) "\$@"
+FAIL_PYTHON
+chmod +x "${CASE_DIR}/failbin/python3"
+write_run 2026-01-02-no-budget 9 experiments_complete
+mkdir -p "${OUT}/2026-01-02-no-budget/experiments/exp-001"
+printf '## Component Tested\nX\n\n## Verdict: FAIL\n' > "${OUT}/2026-01-02-no-budget/experiments/exp-001/results.md"
+printf '| method-fidelity | PASS | t |\n' > "${OUT}/2026-01-02-no-budget/experiments/exp-001/preflight.md"
+run_researcher PATH="${CASE_DIR}/failbin:${MOCK_BIN}:${PATH}" RESEARCHER_SKIP_PUBLISH=true -- "Ignored topic"
+assert_grep "could not build step 10's prompt" "${CASE_DIR}/stdout.log"
+[ ! -s "${CASE_DIR}/steps.log" ] || fail "a step session started without its time budget"; ok
 
 # =============================================================================
 # 6. Picking: an issue that already ran here is not run again (tasks#1898),

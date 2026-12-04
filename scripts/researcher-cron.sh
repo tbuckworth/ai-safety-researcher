@@ -116,7 +116,7 @@ fi
 # or after FAST_TRACK_MIN_STEP skips the audit and compiles the report from what
 # exists; an earlier one ends timed_out.
 AUDIT_STEP=10
-REPORT_STEP=11
+REPORT_STEP=11   # researcher_lib.py's REPORT_STEP is the same step
 LAST_STEP=$REPORT_STEP
 FAST_TRACK_MIN_STEP=5
 # Per-step retry: a connection drop mid-step
@@ -501,6 +501,14 @@ fi
 
 # --- Step loop ---
 START_TIME=$(date +%s)
+# The run's time budget, TIMEOUT_SECONDS, ends at the deadline, by which the report
+# should be finished. Its last share is kept for the report: at REPORT_START the
+# runner stops any earlier step still running and starts the report
+# (docs/WORKFLOW.md, Time Budget).
+read -r REPORT_START DEADLINE_TEXT REPORT_START_TEXT \
+    < <(python3 "$LIB" run-deadline --start "$START_TIME" --budget-seconds "$TIMEOUT_SECONDS")
+ensure_runtime_state || { log "ERROR: could not record the run's deadline in state.md."; exit 1; }
+log "Deadline ${DEADLINE_TEXT}; the report starts by ${REPORT_START_TEXT} at the latest."
 # The provider output of the last step attempt (run_step sets it), for the
 # session that writes a missing next-steps.md.
 LAST_STEP_LOG=""
@@ -547,11 +555,10 @@ while true; do
             ;;
     esac
 
-    ELAPSED=$(( $(date +%s) - START_TIME ))
-    if [ "$ELAPSED" -ge "$TIMEOUT_SECONDS" ]; then
+    if [ "$(date +%s)" -ge "$REPORT_START" ]; then
         TIMED_OUT=true
         set_state_field timed_out true
-        log "Timeout (${TIMEOUT_SECONDS}s) reached at step ${CURRENT_STEP}."
+        log "The report's time (${REPORT_START_TEXT}, before the deadline ${DEADLINE_TEXT}) reached at step ${CURRENT_STEP}."
         STEP_RC=0
         if [ "$CURRENT_STEP" -ge "$FAST_TRACK_MIN_STEP" ]; then
             # Bypass the audit on a timed-out run (never re-enter a
@@ -607,6 +614,9 @@ while true; do
     if [ "$STEP_RC" -eq 2 ]; then
         pause_run "$NEXT_STEP"
         break
+    elif [ "$STEP_RC" -eq 3 ]; then
+        # Stopped at its time limit: the loop's first check starts the report.
+        continue
     elif [ "$STEP_RC" -ne 0 ]; then
         log "Step ${NEXT_STEP} did not complete. Stopping."
         break

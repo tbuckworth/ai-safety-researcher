@@ -239,8 +239,12 @@ render_command() {
 }
 
 build_step_prompt() {
-    local step="$1" retained_data_only="$2"
+    # Returns 1 when the step's time budget cannot be read from state.md; otherwise the status of
+    # rendering the step command.
+    local step="$1" retained_data_only="$2" budget
     build_runtime_header
+    budget=$(python3 "$LIB" time-budget --run-dir "$RUN_DIR" --step "$step") || return 1
+    printf -- '- Time budget (docs/WORKFLOW.md, Time Budget):\n%s\n' "  ${budget//$'\n'/$'\n'  }"
     printf '%s\n' "- Paid experiment allowance within the compute profile, for the whole run: ${RESEARCHER_COMPUTE_BUDGET_USD:-0} US dollars. Read agents/experiment.md and check spend with python3 \"${REPO_DIR}/scripts/experiment_spend.py\" \"${RUN_DIR}\" status."
     if [ "$retained_data_only" = true ]; then
         printf '\n%s\n' '- Audit mode: retained data only (prospective methods approval could not be verified).'
@@ -355,19 +359,21 @@ invoke_codex() {
 invoke_provider() {
     # One branch per backend in researcher_lib.py BACKENDS. A Claude session
     # runs on the run's Claude login, if it has one (login_environment, with
-    # the login's options), and otherwise in the runner's environment.
+    # the login's options), and otherwise in the runner's environment. $1 is the
+    # session's time limit in seconds, or none.
+    local limit="$1"
     case "$BACKEND" in
         claude)
             (
                 if [ -n "$CLAUDE_LOGIN" ]; then
                     login_environment "$CLAUDE_LOGIN_DIR"
                 fi
-                invoke_claude none "$PROVIDER_BIN" "$MODEL" "Read,Write,Edit,Glob,Grep,Bash,WebSearch,WebFetch,Task" \
+                invoke_claude "$limit" "$PROVIDER_BIN" "$MODEL" "Read,Write,Edit,Glob,Grep,Bash,WebSearch,WebFetch,Task" \
                     ${CLAUDE_LOGIN_ARGS[@]+"${CLAUDE_LOGIN_ARGS[@]}"}
             )
             ;;
         codex)
-            invoke_codex none "$MODEL" "$CODEX_REASONING" \
+            invoke_codex "$limit" "$MODEL" "$CODEX_REASONING" \
                 -c "agents.default_subagent_model=\"${CODEX_DEEP_MODEL}\"" \
                 -c "agents.default_subagent_reasoning_effort=\"${CODEX_DEEP_REASONING}\"" \
                 -c "agents.max_concurrent_threads_per_session=${CODEX_MAX_SUBAGENTS}"
@@ -376,7 +382,14 @@ invoke_provider() {
 }
 
 run_step_provider() {
-    build_step_prompt "$@" | invoke_provider
+    # $1 step, $2 retained-data-only audit, $3 the session's time limit (seconds, or none).
+    # The prompt is built in full first, so that no session starts on a prompt cut short.
+    local prompt
+    if ! prompt=$(build_step_prompt "$1" "$2"); then
+        log "ERROR: could not build step ${1}'s prompt (its time budget from ${RUN_DIR}/state.md, or its command file; the error is above); the step does not start without it."
+        return 1
+    fi
+    printf '%s\n' "$prompt" | invoke_provider "$3"
 }
 
 build_next_steps_prompt() {
@@ -393,7 +406,7 @@ EOF
 }
 
 run_next_steps_provider() {
-    build_next_steps_prompt | invoke_provider
+    build_next_steps_prompt | invoke_provider none
 }
 
 without_inherited_session() {

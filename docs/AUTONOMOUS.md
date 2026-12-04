@@ -226,8 +226,8 @@ and Codex has no equivalent.
 | `RESEARCHER_MIN_FREE_MB` | Publishing refuses to start below this much free space on the run volume (default 1024), or when `df` cannot measure it, and reports why |
 | `RESEARCHER_ALLOW_RERUN=true` | Let the queue pick an issue that already has a run directory here (default: skip it; `RESEARCHER_ISSUE=<n>` also re-runs one deliberately) |
 | `RESEARCHER_RESUME_MAX_AGE_DAYS` | An unfinished autonomous run untouched for longer is not auto-resumed (default 14; 0 disables). Interactive runs (`mode: interactive`) are never resumed |
-| `RESEARCHER_TIMEOUT_HOURS` | Run timeout in hours (default 8). When it passes, a run that has finished Step 5 or a later step skips the audit and compiles the report from what exists; an earlier run ends `timed_out` |
-| `RESEARCHER_TIMEOUT_SECONDS` | Run timeout in seconds; overrides `RESEARCHER_TIMEOUT_HOURS` |
+| `RESEARCHER_TIMEOUT_HOURS` | The time budget of each launch in hours (default 8): its report is due this long after the launch, and each step has a share of it ([Time Budget](WORKFLOW.md#time-budget)). When the report's share is all that is left, the runner stops the step running, and a run that has finished Step 5 or a later step skips the audit and compiles the report from what exists; an earlier run ends `timed_out` |
+| `RESEARCHER_TIMEOUT_SECONDS` | The time budget in seconds; overrides `RESEARCHER_TIMEOUT_HOURS` |
 | `RESEARCHER_GIT_REMOTE_BASE` | Where git pushes (default `https://github.com`; tests point it at local bare repos) |
 | `RESEARCHER_SKIP_EMAIL=true` | Compose no email and send nothing |
 | `RESEARCHER_AGENT_MAIL`, `RESEARCHER_AGENT_USAGE`, `RESEARCHER_AGENT_STATUS` | Paths to the mailroom's `agent-mail`, `agent-usage` and `agent-status` (default: the one on `PATH`, else `~/.local/bin`; tests point them at mocks, and `agent-usage` at a test configuration) |
@@ -497,10 +497,11 @@ never fails a step.
   critics, automatic approver, final reader) at `RESEARCHER_MAX_REVIEW_ROUNDS`
   rounds, after which the run goes on with the last reviewed revision; and the
   Step 10 audit-remediation loop at `RESEARCHER_MAX_AUDIT_ROUNDS` rounds (a
-  runner-owned ceiling one round higher and the configured wall-clock timeout as
-  backstops)
-- **Run timeout**: `RESEARCHER_TIMEOUT_HOURS` (default 8); what happens when it
-  passes depends on the step reached (see `RESEARCHER_TIMEOUT_HOURS` above)
+  runner-owned ceiling one round higher and the report's start in the time
+  budget as backstops)
+- **Time budget**: `RESEARCHER_TIMEOUT_HOURS` (default 8); each step has a share
+  of it, and what happens when the report's share is all that is left depends on
+  the step reached (see `RESEARCHER_TIMEOUT_HOURS` above)
 - **Lockfile**: `RESEARCHER_LOCKFILE` keeps one run at a time
 - **Read-only outside run dir**: the agent can search `RESEARCHER_CODE_SEARCH_DIR` but never modifies other repos
 - **Provider permissions**: autonomous Claude and Codex runs are intentionally

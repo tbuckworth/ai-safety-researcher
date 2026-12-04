@@ -91,6 +91,11 @@ runtime_fields() {
     if [ -n "${AMENDMENT_ID:-}" ]; then
         printf 'amendment_id\t%s\n' "$(yaml_quote "$AMENDMENT_ID")"
     fi
+    # This launch's deadline and report start (researcher-cron.sh sets them when its
+    # step loop starts), which the steps read for their time budget.
+    if [ -n "${DEADLINE_TEXT:-}" ]; then
+        printf 'deadline\t%s\nreport_start\t%s\n' "$(yaml_quote "$DEADLINE_TEXT")" "$(yaml_quote "$REPORT_START_TEXT")"
+    fi
     # The login's name is checked to be one plain word (use_claude_login); a
     # run without one has no agent_login, or none once a switch to Codex
     # dropped it (codex_without_claude_login).

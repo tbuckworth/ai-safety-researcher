@@ -26,6 +26,8 @@ outcomes and records run settings through the following subcommands:
   resume-settings    which saved settings a resumed run takes, and which changes it may make
   run-config         a run's run-config.json after a launch
   claude-login       how a run's Claude sessions run on the login RESEARCHER_CLAUDE_LOGIN names
+  run-deadline       a run's deadline and the time its report must start, from its time budget
+  time-budget        a step's share of the time left before the run's deadline
 
 Standard library only: it runs under whatever python3 cron finds.
 """
@@ -41,6 +43,7 @@ import os
 import re
 import sys
 from collections.abc import Mapping
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -75,6 +78,13 @@ FOLLOWUP_FOOTER_RE = re.compile(r"^Parent:\s*#?(?P<parent>\d*)\s*\|\s*Repo:\s*(?
 
 # Workflow statuses after which a run is finished and never auto-resumed.
 TERMINAL_STATUSES = ("complete", "failed", "timed_out")
+
+# Each workflow step's share of a run's time budget, in percent (docs/WORKFLOW.md,
+# Time Budget). The report's share is kept back from the start; the other steps
+# split the time left before it in these proportions, so a step that overruns
+# leaves less to the steps after it.
+REPORT_STEP = 11
+STEP_TIME_SHARES = {1: 2, 2: 4, 3: 2, 4: 2, 5: 3, 6: 6, 7: 1, 8: 3, 9: 50, 10: 9, REPORT_STEP: 18}
 
 # GitHub repository visibilities; researcher-cron.sh checks RESEARCHER_REPO_VISIBILITY
 # against the same list.
@@ -148,6 +158,57 @@ def _scalar(raw: str) -> str:
     if single:
         return single.group(1).replace("''", "'")
     return re.sub(r"(^|\s+)#.*$", "", raw)
+
+
+def run_deadline(start: datetime, budget: timedelta) -> tuple[datetime, datetime]:
+    """A run's deadline, `budget` after `start`, and the time its report must start:
+    the report step's share of the whole budget before the deadline."""
+    deadline = start + budget
+    return deadline, deadline - budget * STEP_TIME_SHARES[REPORT_STEP] / 100
+
+
+def step_share(step: int, now: datetime, deadline: datetime, report_start: datetime | None) -> timedelta:
+    """Step `step`'s share of the time left at `now`. A step before the report shares
+    the time until `report_start` with the steps after it, the report has the time
+    until `deadline`; with no `report_start` every step shares the time until the
+    deadline."""
+    if report_start is None or step == REPORT_STEP:
+        end, steps = deadline, range(step, REPORT_STEP + 1)
+    else:
+        end, steps = report_start, range(step, REPORT_STEP)
+    left = max(end - now, timedelta(0))
+    return left * STEP_TIME_SHARES[step] / sum(STEP_TIME_SHARES[s] for s in steps)
+
+
+def _utc_time(fields: Mapping[str, str], key: str) -> datetime | None:
+    """The UTC time a state.md field holds (ISO 8601 ending in Z), or None if the field is absent."""
+    value = fields.get(key, "")
+    if not value:
+        return None
+    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?Z", value):
+        raise ValueError(f"{key}: expected a UTC time such as 2026-12-04T19:20:00Z, got {value!r}")
+    return datetime.fromisoformat(value[:-1]).replace(tzinfo=timezone.utc)
+
+
+def utc_text(time: datetime) -> str:
+    return time.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def time_budget(run_dir: Path, step: int, now: datetime) -> str | None:
+    """What step `step` has of the run's time budget, as the lines a step prompt gives,
+    from the `deadline` and `report_start` in state.md; None if the run has no deadline."""
+    fields = read_frontmatter(run_dir / "state.md")
+    deadline = _utc_time(fields, "deadline")
+    if deadline is None:
+        return None
+    report_start = _utc_time(fields, "report_start")
+    share = step_share(step, now, deadline, report_start)
+    lines = [f"The run's deadline is {deadline:%H:%M} UTC, "
+             f"{max(0, round((deadline - now).total_seconds() / 60))} minutes from now.",
+             f"Step {step}'s share is {round(share.total_seconds() / 60)} minutes: end it by {now + share:%H:%M} UTC."]
+    if report_start is not None and step < REPORT_STEP:
+        lines.append(f"At {report_start:%H:%M} UTC the runner stops any step still running and starts the report.")
+    return "\n".join(lines)
 
 
 def read_frontmatter(path: Path) -> dict[str, str]:
@@ -1075,6 +1136,15 @@ def main(argv: list[str] | None = None) -> int:
     p_login.add_argument("--given", action="append", default=[], metavar="SETTING=VALUE",
                          help="a model setting this launch's environment sets (repeatable)")
 
+    p_deadline = sub.add_parser("run-deadline", help="print when the report of a run with this time budget starts, "
+                                "in epoch seconds, then its deadline and that time as UTC text")
+    p_deadline.add_argument("--start", required=True, type=int, help="when the run started, in epoch seconds")
+    p_deadline.add_argument("--budget-seconds", required=True, type=int)
+
+    p_budget = sub.add_parser("time-budget", help="print a step's share of the time left before the run's deadline")
+    p_budget.add_argument("--run-dir", required=True, type=Path)
+    p_budget.add_argument("--step", required=True, type=int, choices=sorted(STEP_TIME_SHARES))
+
     for name in ("outcome", "issue-comment"):
         p = sub.add_parser(name)
         p.add_argument("--run-dir", required=True, type=Path)
@@ -1135,6 +1205,21 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "followup-meta":
         print(json.dumps(followup_meta(json.load(sys.stdin))))
+        return 0
+
+    if args.command == "run-deadline":
+        deadline, report_start = run_deadline(datetime.fromtimestamp(args.start, timezone.utc),
+                                              timedelta(seconds=args.budget_seconds))
+        print(int(report_start.timestamp()), utc_text(deadline), utc_text(report_start))
+        return 0
+
+    if args.command == "time-budget":
+        try:
+            budget = time_budget(args.run_dir, args.step, datetime.now(timezone.utc))
+        except ValueError as e:
+            print(f"time-budget: {e}", file=sys.stderr)
+            return 2
+        print(budget or "This run has no deadline, so no time budget.")
         return 0
 
     if args.command == "slug":

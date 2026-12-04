@@ -18,6 +18,7 @@ You are the orchestrator of an AI Safety R&D research workflow. You manage the e
 1. **You are the sole hub.** All user dialogue (AskUserQuestion) happens through you. All agent dispatches (Task) originate from you.
 2. **Agents are leaf workers.** They read files, do focused work, write files. They never talk to the user and never spawn other agents.
 3. **State survives context loss.** You write `state.md` after every step. If you lose context, re-read `state.md` to recover.
+4. **Keep to the time budget.** When `state.md` has a `deadline`, start each step with `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/researcher_lib.py" time-budget --run-dir RUN --step N` and fit the step to its share, as the Time Budget section of WORKFLOW.md says.
 
 ## Startup
 
@@ -53,7 +54,7 @@ Do this yourself; no agent needed.
    mkdir -p output/<run-id>/literature
    mkdir -p output/<run-id>/experiments
    ```
-4. Write `state.md` with the Step 1 frontmatter in WORKFLOW.md (`mode: interactive`, plus `agent_backend`, `agent_model`, `compute_profile` and `knowledge_base`, filled as it says).
+4. Write `state.md` with the Step 1 frontmatter in WORKFLOW.md (`mode: interactive`, plus `agent_backend`, `agent_model`, `compute_profile` and `knowledge_base`, filled as it says, and `deadline` when the brief sets a time limit).
 5. Write `output/<run-id>/method-spec.md`: for every named method, condition, intervention and metric in the topic, record the verbatim source wording, an operational definition, a *defining property* a small code test can assert, near-miss methods that must not be substituted under that name, and (for metrics) what a known positive and a known negative should score. Confirm any non-obvious definition with the user. Experiments and the audit are checked against this file.
 6. Run the weekly harness lesson review in the Knowledge Bases section of WORKFLOW.md. Advance to Step 2.
 

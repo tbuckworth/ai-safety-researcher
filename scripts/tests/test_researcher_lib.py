@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -836,6 +837,77 @@ class ResultsEmailTest(unittest.TestCase):
             good = run_lib("email-images", "--run-dir", str(run))
             self.assertEqual(good.returncode, 0, good.stderr)
             self.assertEqual(good.stdout.strip(), images[0])
+
+
+class TimeBudgetTest(unittest.TestCase):
+    """A run's deadline and each step's share of the time left (docs/WORKFLOW.md, Time Budget)."""
+
+    T0 = datetime(2026, 12, 4, 16, 0, tzinfo=timezone.utc)
+
+    def at(self, minutes):
+        return self.T0 + timedelta(minutes=minutes)
+
+    def test_the_shares_cover_every_step_and_the_whole_budget(self):
+        self.assertEqual(sorted(lib.STEP_TIME_SHARES), list(range(1, lib.REPORT_STEP + 1)))
+        self.assertEqual(sum(lib.STEP_TIME_SHARES.values()), 100)
+
+    def test_the_report_keeps_its_share_of_the_whole_budget_before_the_deadline(self):
+        deadline, report_start = lib.run_deadline(self.T0, timedelta(minutes=200))
+        self.assertEqual(deadline, self.at(200))
+        self.assertEqual(report_start, self.at(200 - 2 * lib.STEP_TIME_SHARES[lib.REPORT_STEP]))
+
+    def test_a_step_before_the_report_shares_the_time_until_the_report_with_the_later_ones(self):
+        deadline, report_start = lib.run_deadline(self.T0, timedelta(minutes=200))
+        before_report = sum(share for step, share in lib.STEP_TIME_SHARES.items() if step < lib.REPORT_STEP)
+        first = lib.step_share(1, self.T0, deadline, report_start)
+        self.assertAlmostEqual(first.total_seconds() / 60, 164 * lib.STEP_TIME_SHARES[1] / before_report)
+        # Steps 1 to 8 overran by 30 minutes: the experiments get less, in proportion.
+        on_time = lib.step_share(9, self.at(40), deadline, report_start)
+        late = lib.step_share(9, self.at(70), deadline, report_start)
+        self.assertAlmostEqual(late / on_time, (164 - 70) / (164 - 40))
+
+    def test_the_report_has_the_time_left_before_the_deadline(self):
+        deadline, report_start = lib.run_deadline(self.T0, timedelta(minutes=200))
+        self.assertEqual(lib.step_share(lib.REPORT_STEP, self.at(170), deadline, report_start), timedelta(minutes=30))
+
+    def test_without_a_report_start_every_step_shares_the_time_until_the_deadline(self):
+        share = lib.step_share(lib.REPORT_STEP - 1, self.at(100), self.at(200), None)
+        later = lib.STEP_TIME_SHARES[lib.REPORT_STEP - 1] + lib.STEP_TIME_SHARES[lib.REPORT_STEP]
+        self.assertAlmostEqual(share.total_seconds() / 60, 100 * lib.STEP_TIME_SHARES[lib.REPORT_STEP - 1] / later)
+
+    def test_no_time_is_left_after_the_deadline(self):
+        self.assertEqual(lib.step_share(9, self.at(300), self.at(200), self.at(160)), timedelta(0))
+
+    def test_the_budget_text_gives_the_deadline_the_share_and_the_report_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = make_run(Path(tmp), "r", deadline='"2026-12-04T19:20:00Z"', report_start='"2026-12-04T18:44:00Z"')
+            text = lib.time_budget(run, 9, self.at(40))
+        self.assertIn("19:20 UTC, 160 minutes from now", text)
+        share = round(124 * lib.STEP_TIME_SHARES[9] / (lib.STEP_TIME_SHARES[9] + lib.STEP_TIME_SHARES[10]))
+        self.assertIn(f"Step 9's share is {share} minutes", text)
+        self.assertIn("18:44 UTC", text)
+
+    def test_a_run_without_a_deadline_has_no_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = make_run(Path(tmp), "r", status="clarified")
+            self.assertIsNone(lib.time_budget(run, 2, self.T0))
+            out = run_lib("time-budget", "--run-dir", str(run), "--step", "2")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("no deadline", out.stdout)
+
+    def test_a_malformed_deadline_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = make_run(Path(tmp), "r", deadline='"in two hours"')
+            out = run_lib("time-budget", "--run-dir", str(run), "--step", "2")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("deadline", out.stderr)
+
+    def test_the_runner_reads_the_report_start_in_epoch_seconds_and_both_times_as_text(self):
+        out = run_lib("run-deadline", "--start", str(int(self.T0.timestamp())), "--budget-seconds", "12000")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        report_start, deadline_text, report_text = out.stdout.split()
+        self.assertEqual(int(report_start), int(self.at(164).timestamp()))
+        self.assertEqual((deadline_text, report_text), ("2026-12-04T19:20:00Z", "2026-12-04T18:44:00Z"))
 
 
 if __name__ == "__main__":

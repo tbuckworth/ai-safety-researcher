@@ -110,6 +110,7 @@ agent_backend: <claude|codex>
 agent_model: <the model running the orchestrator>
 compute_profile: <$RESEARCHER_COMPUTE_PROFILE if set; else the compute the user named; else the configured RESEARCHER_COMPUTE_PROFILE>
 knowledge_base: <$RESEARCHER_KB_DIR, else the configured RESEARCHER_DEFAULT_KB_DIR, if it contains KB-SCHEMA.md; else none>
+deadline: <only when the brief sets a time limit: the UTC time the report is due (Time Budget)>
 clarifications:
   - q: <question>
     a: <answer>
@@ -416,6 +417,22 @@ Step 10 loops on itself (re-run the flagged experiment, then re-audit) up to R_M
    recorded in `state.md`, never fatal to a completed run.
 
 ---
+
+## Time Budget
+
+A run may have a deadline, the time by which its report should be finished. The autonomous runner gives every launch one, its time budget (`RESEARCHER_TIMEOUT_HOURS`, [AUTONOMOUS.md](AUTONOMOUS.md#operational-overrides)) after it starts, and records it in `state.md` as `deadline`, with `report_start`: the deadline less the report's share of the whole budget. An interactive run records `deadline` in Step 1 when the brief sets a time limit, and has no `report_start`. Both are UTC times such as `2026-12-04T19:20:00Z`.
+
+Each step has a share of the time left. The shares are `STEP_TIME_SHARES` in `scripts/researcher_lib.py`, in percent of the budget: 50 for the experiments (Step 9), 18 for the report (Step 11), 9 for the audit and 1 to 6 for each earlier step. A step before the report shares the time left until `report_start` with the steps after it, in those proportions, so a step that overruns leaves less to the later ones. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/researcher_lib.py" time-budget --run-dir RUN --step N` prints a step's share and when it should end; the runner gives this in each step's prompt.
+
+A step fits its work to its share, dropping first what changes the study least:
+- **Step 2**: one search agent with the queries most specific to the design, instead of one per source group.
+- **Steps 3 to 5**: the hub writes the novelty assessment, the criteria and the decomposition itself when dispatching an agent would take a large part of the share.
+- **Step 6**: the tool checks the first experiment needs, the plans in one pass and one review round.
+- **Step 9**: the main comparison and its control first. Start no experiment that cannot finish within the share, and record the results there are when it ends.
+- **Step 10**: one audit round.
+- **Step 11**: the report from the results there are.
+
+When `report_start` comes, the runner stops any earlier step still running and starts the report, skipping the audit; a run that has not finished Step 5 by then ends `timed_out`. The report is not stopped at the deadline, since stopping it would leave no report.
 
 ## Review Ledger
 

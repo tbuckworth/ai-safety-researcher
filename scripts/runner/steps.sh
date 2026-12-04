@@ -109,7 +109,7 @@ wait_for_jobs() {
     log "Step ${step}: external job(s) still outstanding (${outstanding% }); waiting rather than spending an attempt."
     while [ -n "${outstanding// /}" ] \
         && [ "$STEP_JOB_WAITED" -lt "$JOB_WAIT_MAX_SECONDS" ] \
-        && [ $(( $(date +%s) - START_TIME )) -lt "$TIMEOUT_SECONDS" ]; do
+        && [ "$(date +%s)" -lt "$REPORT_START" ]; do
         sleep "$JOB_WAIT_POLL_SECONDS"
         waited=$((waited + JOB_WAIT_POLL_SECONDS))
         STEP_JOB_WAITED=$((STEP_JOB_WAITED + JOB_WAIT_POLL_SECONDS))
@@ -122,7 +122,7 @@ wait_for_jobs() {
         outstanding=$(outstanding_jobs) || outstanding="unknown"
     done
     if [ -n "${outstanding// /}" ]; then
-        log "Step ${step}: job(s) still outstanding after ${waited}s (cumulative ${STEP_JOB_WAITED}s of ${JOB_WAIT_MAX_SECONDS}s, run timeout ${TIMEOUT_SECONDS}s); giving up on waiting."
+        log "Step ${step}: job(s) still outstanding after ${waited}s (cumulative ${STEP_JOB_WAITED}s of ${JOB_WAIT_MAX_SECONDS}s, report due ${REPORT_START_TEXT}); giving up on waiting."
         JOB_WAIT_RESULT=gave-up
     else
         log "Step ${step}: external job(s) finished after ~${waited}s."
@@ -230,6 +230,22 @@ record_cap_findings() {
     log "Review findings left open at a round cap: ${ids} (open-review-findings.md)."
 }
 
+# step_time_limit STEP: how long STEP's session may run, in seconds: a step
+# before the report until the report starts (REPORT_START). The report has no
+# limit, since stopping it would leave no report; its prompt gives the deadline.
+step_time_limit() {
+    if [ "$1" -ge "$REPORT_STEP" ]; then
+        echo none
+        return
+    fi
+    local left=$(( REPORT_START - $(date +%s) ))
+    echo $(( left > 1 ? left : 1 ))
+}
+
+# run_step STEP: runs STEP in attempts of one session each. Returns 0 when the
+# step completed, 2 when the run is to pause, 3 when a step before the report
+# was still unfinished when the report's time came (it is not retried), and 1
+# when its attempts ran out (the run is marked failed).
 run_step() {
     local step="$1"
     local prev_step
@@ -320,7 +336,7 @@ run_step() {
         fi
         cd "$REPO_DIR"
         set +e
-        run_step_provider "$step" "$retained_data_only" 2>&1 | tee "$run_log"
+        run_step_provider "$step" "$retained_data_only" "$(step_time_limit "$step")" 2>&1 | tee "$run_log"
         exit_code=${PIPESTATUS[0]}
         set -e
         if [ -n "$evidence_pid" ] && ! wait "$evidence_pid"; then
@@ -381,6 +397,10 @@ run_step() {
                  && { [ "$new_status" = "audit_remediating" ] || [ "$new_status" = "audit_complete" ]; }; }; then
             log "Step ${step} completed. State now at step ${new_step}, status: ${new_status}"
             return 0
+        fi
+        if [ "$step" -lt "$REPORT_STEP" ] && [ "$(date +%s)" -ge "$REPORT_START" ]; then
+            log "Step ${step} stopped unfinished: the report starts at ${REPORT_START_TEXT}."
+            return 3
         fi
 
         if [ "$limit_hit" = true ]; then

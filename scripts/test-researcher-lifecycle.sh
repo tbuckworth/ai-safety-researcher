@@ -1209,7 +1209,7 @@ mkdir -p "${OUT}/2026-01-02-no-budget/experiments/exp-001"
 printf '## Component Tested\nX\n\n## Verdict: FAIL\n' > "${OUT}/2026-01-02-no-budget/experiments/exp-001/results.md"
 printf '| method-fidelity | PASS | t |\n' > "${OUT}/2026-01-02-no-budget/experiments/exp-001/preflight.md"
 run_researcher PATH="${CASE_DIR}/failbin:${MOCK_BIN}:${PATH}" RESEARCHER_SKIP_PUBLISH=true -- "Ignored topic"
-assert_grep "could not read step 10's time budget" "${CASE_DIR}/stdout.log"
+assert_grep "could not build step 10's prompt" "${CASE_DIR}/stdout.log"
 [ ! -s "${CASE_DIR}/steps.log" ] || fail "a step session started without its time budget"; ok
 
 # =============================================================================

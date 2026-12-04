@@ -239,7 +239,8 @@ render_command() {
 }
 
 build_step_prompt() {
-    # Returns 1 when the step's time budget cannot be read from state.md.
+    # Returns 1 when the step's time budget cannot be read from state.md; otherwise the status of
+    # rendering the step command.
     local step="$1" retained_data_only="$2" budget
     build_runtime_header
     budget=$(python3 "$LIB" time-budget --run-dir "$RUN_DIR" --step "$step") || return 1
@@ -385,7 +386,7 @@ run_step_provider() {
     # The prompt is built in full first, so that no session starts on a prompt cut short.
     local prompt
     if ! prompt=$(build_step_prompt "$1" "$2"); then
-        log "ERROR: could not read step ${1}'s time budget from ${RUN_DIR}/state.md (the error is above); the step does not start without it."
+        log "ERROR: could not build step ${1}'s prompt (its time budget from ${RUN_DIR}/state.md, or its command file; the error is above); the step does not start without it."
         return 1
     fi
     printf '%s\n' "$prompt" | invoke_provider "$3"

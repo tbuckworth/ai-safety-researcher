@@ -82,7 +82,7 @@ TERMINAL_STATUSES = ("complete", "failed", "timed_out")
 # Each workflow step's share of a run's time budget, in percent (docs/WORKFLOW.md,
 # Time Budget). The report's share is kept back from the start; the other steps
 # split the time left before it in these proportions, so a step that overruns
-# leaves less to the steps after it.
+# leaves less to the steps after it. researcher-cron.sh numbers the report step too, as REPORT_STEP.
 REPORT_STEP = 11
 STEP_TIME_SHARES = {1: 2, 2: 4, 3: 2, 4: 2, 5: 3, 6: 6, 7: 1, 8: 3, 9: 50, 10: 9, REPORT_STEP: 18}
 

@@ -1192,6 +1192,26 @@ assert_grep "Step 10's share is [0-9]+ minutes: end it by" "${CASE_DIR}/prompts/
 assert_grep "the runner stops any step still running and starts the report" "${CASE_DIR}/prompts/step-10.prompt"
 assert_grep "Step 11's share is [0-9]+ minutes" "${CASE_DIR}/prompts/step-11.prompt"
 
+new_case unreadable-time-budget-stops-the-step
+# The runner restores the deadline after every session, so only a failing time-budget command leaves
+# a step without its budget; a python3 ahead of the real one on PATH makes that one command fail.
+mkdir -p "${CASE_DIR}/failbin"
+cat > "${CASE_DIR}/failbin/python3" <<FAIL_PYTHON
+#!/usr/bin/env bash
+for arg in "\$@"; do
+    [ "\$arg" = time-budget ] && { echo "time-budget: injected failure" >&2; exit 2; }
+done
+exec $(command -v python3) "\$@"
+FAIL_PYTHON
+chmod +x "${CASE_DIR}/failbin/python3"
+write_run 2026-01-02-no-budget 9 experiments_complete
+mkdir -p "${OUT}/2026-01-02-no-budget/experiments/exp-001"
+printf '## Component Tested\nX\n\n## Verdict: FAIL\n' > "${OUT}/2026-01-02-no-budget/experiments/exp-001/results.md"
+printf '| method-fidelity | PASS | t |\n' > "${OUT}/2026-01-02-no-budget/experiments/exp-001/preflight.md"
+run_researcher PATH="${CASE_DIR}/failbin:${MOCK_BIN}:${PATH}" RESEARCHER_SKIP_PUBLISH=true -- "Ignored topic"
+assert_grep "could not read step 10's time budget" "${CASE_DIR}/stdout.log"
+[ ! -s "${CASE_DIR}/steps.log" ] || fail "a step session started without its time budget"; ok
+
 # =============================================================================
 # 6. Picking: an issue that already ran here is not run again (tasks#1898),
 #    a weeks-old unfinished run and an interactive run are not resumed.

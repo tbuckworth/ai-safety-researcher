@@ -116,7 +116,7 @@ fi
 # or after FAST_TRACK_MIN_STEP skips the audit and compiles the report from what
 # exists; an earlier one ends timed_out.
 AUDIT_STEP=10
-REPORT_STEP=11
+REPORT_STEP=11   # researcher_lib.py's REPORT_STEP is the same step
 LAST_STEP=$REPORT_STEP
 FAST_TRACK_MIN_STEP=5
 # Per-step retry: a connection drop mid-step

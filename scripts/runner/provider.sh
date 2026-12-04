@@ -239,10 +239,11 @@ render_command() {
 }
 
 build_step_prompt() {
-    local step="$1" retained_data_only="$2"
+    # Returns 1 when the step's time budget cannot be read from state.md.
+    local step="$1" retained_data_only="$2" budget
     build_runtime_header
-    printf -- '- Time budget (docs/WORKFLOW.md, Time Budget):\n%s\n' \
-        "$(python3 "$LIB" time-budget --run-dir "$RUN_DIR" --step "$step" | sed 's/^/  /')"
+    budget=$(python3 "$LIB" time-budget --run-dir "$RUN_DIR" --step "$step") || return 1
+    printf -- '- Time budget (docs/WORKFLOW.md, Time Budget):\n%s\n' "  ${budget//$'\n'/$'\n'  }"
     printf '%s\n' "- Paid experiment allowance within the compute profile, for the whole run: ${RESEARCHER_COMPUTE_BUDGET_USD:-0} US dollars. Read agents/experiment.md and check spend with python3 \"${REPO_DIR}/scripts/experiment_spend.py\" \"${RUN_DIR}\" status."
     if [ "$retained_data_only" = true ]; then
         printf '\n%s\n' '- Audit mode: retained data only (prospective methods approval could not be verified).'
@@ -380,8 +381,14 @@ invoke_provider() {
 }
 
 run_step_provider() {
-    # $1 step, $2 retained-data-only audit, $3 the session's time limit (seconds, or none)
-    build_step_prompt "$1" "$2" | invoke_provider "$3"
+    # $1 step, $2 retained-data-only audit, $3 the session's time limit (seconds, or none).
+    # The prompt is built in full first, so that no session starts on a prompt cut short.
+    local prompt
+    if ! prompt=$(build_step_prompt "$1" "$2"); then
+        log "ERROR: could not read step ${1}'s time budget from ${RUN_DIR}/state.md (the error is above); the step does not start without it."
+        return 1
+    fi
+    printf '%s\n' "$prompt" | invoke_provider "$3"
 }
 
 build_next_steps_prompt() {

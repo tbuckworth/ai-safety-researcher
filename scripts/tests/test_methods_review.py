@@ -84,11 +84,18 @@ class ReviewTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
 
-    def invoke(self, action, *args, code=0):
+    def execute(self, action, *args, code=0):
         proc = subprocess.run([sys.executable, SCRIPT, action, self.run, *args],
                               env=self.env, capture_output=True, text=True)
         self.assertEqual(proc.returncode, code, (proc.stdout, proc.stderr))
-        return proc.stdout.strip()
+        return proc
+
+    def invoke(self, action, *args, code=0):
+        return self.execute(action, *args, code=code).stdout.strip()
+
+    def refusal(self, action, *args):
+        """The error an action that must fail prints."""
+        return self.execute(action, *args, code=1).stderr
 
     def records(self):
         return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
@@ -205,6 +212,98 @@ class ReviewTest(unittest.TestCase):
         self.invoke("verify-experiment", "exp-f02", "--start", code=1)
         self.assertFalse((self.run / "experiments/exp-f02/started").exists())
         self.invoke("verify-experiment", "exp-f03", "--start")
+
+    def test_a_refusal_names_the_open_blocking_findings_on_a_prerequisite(self):
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":["exp-f01"]}')
+        self.invoke("plan")
+        self.invoke("approve-auto")
+        self.invoke("verify-experiment", "exp-f01", "--start")
+        self.write("experiments/exp-f01/results.md", "## Verdict: PASS\n")
+        self.write("experiments/exp-f01/preflight.md", "| method-fidelity | PASS | fixture |\n")
+        self.env.update(DECISION="revise", NEW_COUNT="2", COMPARISONS="exp-f01",
+                        SOURCES="experiments/exp-f01/results.md")
+        self.invoke("evidence", code=3)
+        reason = ("open blocking evidence findings evidence-1, evidence-2 concern exp-f01, which exp-f02 depends on; "
+                  "answer them with `methods_review.py respond`, and they stop blocking once a later evidence round "
+                  "resolves them")
+        self.assertIn(f"comparison exp-f02 is not eligible for dispatch: {reason}\n",
+                      self.refusal("verify-experiment", "exp-f02", "--start"))
+        self.assertIn(f"no eligible unfinished comparison:\n  exp-f01: finished\n  exp-f02: {reason}\n",
+                      self.refusal("eligible-experiments"))
+
+    def test_a_refusal_names_what_a_prerequisite_lacks(self):
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":["exp-f01"]}')
+        self.invoke("plan")
+        self.invoke("approve-auto")
+        need = "(a prerequisite needs a results.md with verdict PASS and a preflight.md with no failed check)"
+        steps = (
+            (None, None, "prerequisite exp-f01 has no results.md"),
+            ("PASS", None, "prerequisite exp-f01 has no preflight.md"),
+            ("PASS", "Checks to follow.", "prerequisite exp-f01 has a preflight.md with no readable check row"),
+            ("FAIL", "| method-fidelity | PASS | fixture |", "prerequisite exp-f01 has verdict FAIL, not PASS"),
+            ("PASS", "| method-fidelity | FAIL | fixture |",
+             "prerequisite exp-f01 has verdict INCONCLUSIVE, not PASS (stated PASS, but pre-flight failed: method-fidelity)"),
+        )
+        for verdict, preflight, reason in steps:
+            with self.subTest(reason=reason):
+                if verdict:
+                    self.write("experiments/exp-f01/results.md", f"## Verdict: {verdict}\n")
+                if preflight:
+                    self.write("experiments/exp-f01/preflight.md", preflight + "\n")
+                self.assertIn(f"comparison exp-f02 is not eligible for dispatch: {reason} {need}\n",
+                              self.refusal("verify-experiment", "exp-f02"))
+        self.assertIn(f"no eligible unfinished comparison:\n  exp-f01: finished\n  exp-f02: {steps[-1][2]} {need}\n",
+                      self.refusal("eligible-experiments"))
+
+    def test_a_study_wide_refusal_names_its_reason_for_every_comparison(self):
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":[]}')
+        self.invoke("plan")
+        unapproved = ("the current methods revision has no automatic approval; "
+                      "run `methods_review.py approve-auto RUN` (WORKFLOW.md Step 8)")
+        self.assertIn(f"comparison exp-f01 is not eligible for dispatch: {unapproved}\n",
+                      self.refusal("verify-experiment", "exp-f01"))
+        self.assertIn(f"no eligible unfinished comparison:\n  exp-f01, exp-f02: {unapproved}\n",
+                      self.refusal("eligible-experiments"))
+        self.env["DECISION"] = "stop"
+        self.revise_plan("Repeat on a new split with a second seed.")
+        self.assertIn("comparison exp-f01 is not eligible for dispatch: the last plan review round decided stop "
+                      "(assumption-challenger, mentor-review, pre-mortem); no comparison starts until a later plan "
+                      "round decides otherwise\n", self.refusal("verify-experiment", "exp-f01"))
+
+    def test_an_interactive_refusal_asks_for_titus_approval(self):
+        self.mode("interactive")
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":[]}')
+        revision = self.invoke("plan")
+        self.assertIn(f"comparison exp-f01 is not eligible for dispatch: Titus has not approved the current methods "
+                      f"revision {revision}; it needs his explicit approval (WORKFLOW.md Step 7)\n",
+                      self.refusal("verify-experiment", "exp-f01"))
+
+    def test_a_scoped_refusal_names_the_changed_plan_and_its_findings(self):
+        self.env["RESEARCHER_MAX_REVIEW_ROUNDS"] = "4"
+        self.write("methods-dependencies.json", '{"exp-f01":[],"exp-f02":[]}')
+        self.invoke("plan")
+        self.invoke("approve-auto")
+        self.env.update(DECISION="revise", COMPARISONS="exp-f02", SOURCES="experiments/exp-f02/plan.md")
+        self.revise_plan("Changed downstream measurement.")
+        self.invoke("approve-auto", code=3)
+        self.assertIn("comparison exp-f02 is not eligible for dispatch: the automatic approval of the current methods "
+                      "revision asks for revision, and the earlier approval does not admit exp-f02: open blocking plan "
+                      "and approval findings plan-4, plan-5, plan-6, approval-2 concern exp-f02; answer them with "
+                      "`methods_review.py respond`, and they stop blocking once a later plan or approval round resolves "
+                      "them; the plan of exp-f02 changed since the earlier approved revision\n",
+                      self.refusal("verify-experiment", "exp-f02"))
+        self.write("method-spec.md", "Estimate a difference in held-out loss.")
+        self.assertIn("comparison exp-f01 is not eligible for dispatch: the current methods revision has no automatic "
+                      "approval, and the last plan review round did not review it; run `methods_review.py plan RUN`\n",
+                      self.refusal("verify-experiment", "exp-f01"))
+        self.env["SOURCES"] = "method-spec.md"
+        self.invoke("plan")
+        self.invoke("approve-auto", code=3)
+        self.assertIn("comparison exp-f01 is not eligible for dispatch: the automatic approval of the current methods "
+                      "revision asks for revision, and inputs other than comparison plans changed since the earlier "
+                      "approved revision (method-spec.md); answer its blocking findings and revise the plan for another "
+                      "review round (WORKFLOW.md Steps 6 to 8)\n",
+                      self.refusal("verify-experiment", "exp-f01"))
 
     def test_legacy_dispatch_honors_a_recorded_study_stop(self):
         self.invoke("plan")

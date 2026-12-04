@@ -692,58 +692,173 @@ def verified_dispatch(run: Path, name: str, marker: Path) -> Path:
     return approval_path
 
 
-def disputed_comparisons(ledgers, order: list[str]) -> set[str]:
-    affected = {name for ledger in ledgers for finding in ledger.open_blocking()
-                for name in comparison_scope(finding)}
-    known = set(order)
-    return affected if affected <= known else known
+@dataclass(frozen=True)
+class Eligibility:
+    """The comparisons of methods-order.json that may start now, each with the approval
+    receipt that admits it, and every other one with why it may not and what would clear that."""
+    eligible: dict[str, Path]
+    blocked: dict[str, str]
+
+
+def disputed_comparisons(ledgers, order: list[str]) -> dict[str, list[tuple[str, str]]]:
+    """Each comparison an open blocking finding of `ledgers` concerns, with the stage and id of
+    each such finding. A finding scoped to the whole study, or to an unknown comparison, concerns them all."""
+    disputed: dict[str, list[tuple[str, str]]] = {}
+    for ledger in ledgers:
+        for finding in ledger.open_blocking():
+            scope = comparison_scope(finding)
+            for name in scope if set(scope) <= set(order) else order:
+                disputed.setdefault(name, []).append((ledger.stage, finding["id"]))
+    return disputed
+
+
+def dispute_reason(disputed: dict[str, list[tuple[str, str]]], order: list[str], closure: set[str],
+                   name: str) -> str | None:
+    """The open blocking findings that concern comparison `name` or a prerequisite in its `closure`, or None."""
+    concerned = [item for item in order if item in closure and item in disputed]
+    if not concerned:
+        return None
+    findings = list(dict.fromkeys(finding for item in concerned for finding in disputed[item]))
+    stages = list(dict.fromkeys(stage for stage, _ in findings))
+    ids = ", ".join(finding_id for _, finding_id in findings)
+    prerequisites = [item for item in concerned if item != name]
+    if not prerequisites:
+        target = name
+    elif name in concerned:
+        target = f"{name} and its prerequisite{'s' if len(prerequisites) > 1 else ''} {', '.join(prerequisites)}"
+    else:
+        target = f"{', '.join(prerequisites)}, which {name} depends on"
+    if len(findings) == 1:
+        return (f"open blocking {stages[0]} finding {ids} concerns {target}; answer it with `methods_review.py "
+                f"respond`, and it stops blocking once a later {stages[0]} round resolves it")
+    return (f"open blocking {' and '.join(stages)} findings {ids} concern {target}; answer them with `methods_review.py "
+            f"respond`, and they stop blocking once a later {' or '.join(stages)} round resolves them")
+
+
+def prerequisite_gaps(run: Path) -> dict[str, str | None]:
+    """Each experiment of the run with what it lacks to count as a passed prerequisite, or None when it
+    counts: a PASS with a clean pre-flight and, for the prerequisite of a methods amendment, lockbox provenance."""
+    gaps: dict[str, str | None] = {}
+    for entry in scan_experiments(run):
+        if entry["verdict"] in ("MISSING", "PLANNED"):
+            gap = "has no results.md"
+        elif entry["verdict"] != "PASS":
+            gap = f"has verdict {entry['verdict']}, not PASS" + (f" ({entry['note']})" if entry["note"] else "")
+        elif entry["preflight"] == "missing":
+            gap = "has no preflight.md"
+        elif entry["preflight"] == "unreadable":
+            gap = "has a preflight.md with no readable check row"
+        elif entry["preflight"] != "ok":
+            gap = f"failed pre-flight checks {', '.join(entry['preflight_failed'])}"
+        else:
+            gap = None
+        gaps[entry["id"]] = gap
+    amendment = current_amendment(run)
+    if amendment and amendment["experiment"] in gaps and gaps[amendment["experiment"]] is None:
+        provenance = run / "experiments" / amendment["experiment"] / "lockbox-provenance.md"
+        if not provenance.is_file() or not provenance.read_text().strip():
+            gaps[amendment["experiment"]] = "has no lockbox-provenance.md, which its methods amendment requires"
+    return gaps
 
 
 def passed_prerequisites(run: Path) -> set[str]:
-    passed = {entry["id"] for entry in scan_experiments(run)
-              if entry["verdict"] == "PASS" and entry["preflight"] == "ok"}
-    amendment = current_amendment(run)
-    if amendment and amendment["experiment"] in passed:
-        provenance = run / "experiments" / amendment["experiment"] / "lockbox-provenance.md"
-        if not provenance.is_file() or not provenance.read_text().strip():
-            passed.remove(amendment["experiment"])
-    return passed
+    return {name for name, gap in prerequisite_gaps(run).items() if gap is None}
 
 
-def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
-    """Read the run's review receipts, ledgers and prerequisite results to map each ready comparison to its receipt."""
+def prerequisite_reason(gaps: dict[str, str | None], order: list[str], closure: set[str], name: str) -> str | None:
+    """What the prerequisites in the `closure` of comparison `name` lack, or None when every one has passed."""
+    unmet = [f"prerequisite {item} {gaps[item]}" for item in order if item in closure - {name} and gaps[item]]
+    if not unmet:
+        return None
+    return "; ".join(unmet) + " (a prerequisite needs a results.md with verdict PASS and a preflight.md with no failed check)"
+
+
+def changed_plans_reason(changed: set[str], order: list[str], closure: set[str]) -> str | None:
+    """The comparisons in `closure` whose plan is among the `changed` inputs, or None."""
+    plans = [item for item in order if item in closure and f"experiments/{item}/plan.md" in changed]
+    if not plans:
+        return None
+    return f"the plan{'s' if len(plans) > 1 else ''} of {', '.join(plans)} changed since the earlier approved revision"
+
+
+def eligible_comparisons(run: Path, plan: Packet) -> Eligibility:
+    """Read the run's review receipts, ledgers and prerequisite results to decide which comparisons may start.
+
+    Each eligible comparison maps to the approval receipt that admits it, and every other one to the reason
+    it may not. A study-wide reason applies to every comparison."""
     order = json.loads(plan.documents["methods-order.json"])
     graph = dependency_map(plan.documents[DEPENDENCIES], order)
     ledgers = {stage: Ledger.load(run, stage) for stage in ("plan", "approval", "evidence")}
-    if any(
-        "stop" in ledger.rounds[-1]["decisions"].values() for ledger in ledgers.values() if ledger.rounds
-    ):
-        return {}
+
+    def everywhere(reason: str) -> Eligibility:
+        return Eligibility({}, dict.fromkeys(order, reason))
+
+    stops = []
+    for stage, ledger in ledgers.items():
+        stopped = [role for role, decided in (ledger.rounds[-1]["decisions"] if ledger.rounds else {}).items()
+                   if decided == "stop"]
+        if stopped:
+            stops.append(f"the last {stage} review round decided stop ({', '.join(stopped)}); "
+                         f"no comparison starts until a later {stage} round decides otherwise")
+    if stops:
+        return everywhere("; ".join(stops))
     actor = "human" if json.loads(plan.documents["study"])["mode"] == "interactive" else "auto"
     current, path = approval_target(run, plan)
     current_revision = current.revision()
     approval = checked_approval(run, current_revision, actor, path) if path.is_file() else None
 
-    passed = passed_prerequisites(run)
+    gaps = prerequisite_gaps(run)
     closure = {name: comparison_closure(graph, name) for name in order}
-    ready = [name for name in order if closure[name] - {name} <= passed]
+
+    def admitted(receipt: dict, receipt_file: Path, disputed: dict, changed: set[str]) -> Eligibility:
+        """The comparisons the approval `receipt` admits, and why it admits no other."""
+        eligible, blocked = {}, {}
+        for name in order:
+            reasons = [reason for reason in (
+                prerequisite_reason(gaps, order, closure[name], name),
+                prospective_approval_error(receipt, name, order),
+                dispute_reason(disputed, order, closure[name], name),
+                changed_plans_reason(changed, order, closure[name]),
+            ) if reason]
+            if reasons:
+                blocked[name] = "; ".join(reasons)
+            else:
+                eligible[name] = receipt_file
+        return Eligibility(eligible, blocked)
+
     if approval and (approval["reviews"][0]["decision"] == "approve"
                      or revision_request_at_cap(run, "approval", current_revision, approval["reviews"][0])):
-        disputed = disputed_comparisons([ledgers["evidence"]], order)
-        return {name: path for name in ready if prospective_approval_error(approval, name, order) is None
-                and not disputed & closure[name]}
+        return admitted(approval, path, disputed_comparisons([ledgers["evidence"]], order), set())
+    who = "Titus's" if actor == "human" else "the automatic"
     if approval and approval["reviews"][0]["decision"] != "revise":
-        return {}
-    if current_amendment(run) or not ledgers["plan"].rounds or ledgers["plan"].rounds[-1]["revision"] != current_revision:
-        return {}
+        return everywhere(f"{who} approval of the current methods revision decided "
+                          f"{approval['reviews'][0]['decision']}, which admits no comparison")
+    # The current revision is not approved; an earlier approval may admit the comparisons it covers unchanged.
+    if approval:
+        unapproved = f"{who} approval of the current methods revision asks for revision"
+        hint = "answer its blocking findings and revise the plan for another review round (WORKFLOW.md Steps 6 to 8)"
+    elif actor == "human":
+        unapproved = f"Titus has not approved the current methods revision {current_revision}"
+        hint = "it needs his explicit approval (WORKFLOW.md Step 7)"
+    else:
+        unapproved = "the current methods revision has no automatic approval"
+        hint = "run `methods_review.py approve-auto RUN` (WORKFLOW.md Step 8)"
+    if current_amendment(run):
+        return everywhere(f"{unapproved}, and during a methods amendment no earlier approval admits a comparison; {hint}")
+    if not ledgers["plan"].rounds or ledgers["plan"].rounds[-1]["revision"] != current_revision:
+        unreviewed = ("the last plan review round did not review it" if ledgers["plan"].rounds
+                      else "the plan has no review round")
+        return everywhere(f"{unapproved}, and {unreviewed}; run `methods_review.py plan RUN`")
     load_receipt(receipt_path(run, "plan", current_revision), current_revision, ROLES)
-    if actor == "auto" and (not approval or not ledgers["approval"].rounds
+    if actor == "auto" and not approval:
+        return everywhere(f"{unapproved}; {hint}")
+    if actor == "auto" and (not ledgers["approval"].rounds
                             or ledgers["approval"].rounds[-1]["revision"] != current_revision):
-        return {}
+        return everywhere(f"{unapproved}, and the last approval round did not review it; {hint}")
 
     disputed = disputed_comparisons(ledgers.values(), order)
     if not disputed:
-        return {}
+        return everywhere(f"{unapproved}; {hint}")
 
     approvals = []
     for candidate_path in sorted((run / REVIEWS / "approval").glob("*.json")):
@@ -759,7 +874,8 @@ def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
         if prior["reviews"][0]["decision"] == "approve":
             approvals.append((prior, candidate_path))
     if not approvals:
-        return {}
+        earlier = "Titus's approval" if actor == "human" else "an automatic approval"
+        return everywhere(f"{unapproved}, and no earlier revision has {earlier}; {hint}")
     prior, prior_path = max(approvals, key=lambda entry: entry[0]["recorded_at"])
     prior_inputs = prior["inputs"]
     current_inputs = approval_inputs(current.hashes, current.documents["study"], prior_path)
@@ -767,10 +883,11 @@ def eligible_comparisons(run: Path, plan: Packet) -> dict[str, Path]:
     all_inputs = set(prior_inputs) | set(current_inputs)
     changed = {name for name in all_inputs if prior_inputs.get(name) != current_inputs.get(name)}
     if changed - comparison_files:
-        return {}
-    return {name: prior_path for name in ready if prospective_approval_error(prior, name, order) is None
-            and not disputed & closure[name]
-            and not changed & {f"experiments/{dep}/plan.md" for dep in closure[name]}}
+        return everywhere(f"{unapproved}, and inputs other than comparison plans changed since the earlier approved "
+                          f"revision ({', '.join(sorted(changed - comparison_files))}); {hint}")
+    earlier = admitted(prior, prior_path, disputed, changed)
+    return Eligibility(earlier.eligible, {name: f"{unapproved}, and the earlier approval does not admit {name}: {reason}"
+                                          for name, reason in earlier.blocked.items()})
 
 
 def check_comparisons(run: Path, experiment: str | None, start: bool) -> int:
@@ -792,17 +909,23 @@ def check_comparisons(run: Path, experiment: str | None, start: bool) -> int:
         if start:
             mark_started(run / "experiments" / experiment)
         return 0
-    eligible = eligible_comparisons(run, plan)
+    eligibility = eligible_comparisons(run, plan)
     if experiment is None:
-        pending = [name for name in eligible if not (run / "experiments" / name / "results.md").is_file()]
+        finished = {name for name in order if (run / "experiments" / name / "results.md").is_file()}
+        pending = [name for name in eligibility.eligible if name not in finished]
         if not pending:
-            raise ValueError("no eligible unfinished comparison")
+            # One line per reason, naming the comparisons it holds back in plan order.
+            held: dict[str, list[str]] = {}
+            for name in order:
+                held.setdefault("finished" if name in finished else eligibility.blocked[name], []).append(name)
+            raise ValueError("no eligible unfinished comparison:"
+                             + "".join(f"\n  {', '.join(names)}: {reason}" for reason, names in held.items()))
         print("\n".join(pending))
-    elif experiment not in eligible:
-        raise ValueError(f"comparison {experiment} is not eligible for dispatch")
+    elif experiment in eligibility.blocked:
+        raise ValueError(f"comparison {experiment} is not eligible for dispatch: {eligibility.blocked[experiment]}")
     else:
         if start:
-            record_dispatch(run, plan, experiment, eligible[experiment])
+            record_dispatch(run, plan, experiment, eligibility.eligible[experiment])
         print(experiment)
     return 0
 

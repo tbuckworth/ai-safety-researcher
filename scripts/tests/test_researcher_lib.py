@@ -887,6 +887,14 @@ class TimeBudgetTest(unittest.TestCase):
         self.assertIn(f"Step 9's share is {share} minutes", text)
         self.assertIn("18:44 UTC", text)
 
+    def test_an_interactive_run_with_only_a_deadline_shares_the_time_until_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = make_run(Path(tmp), "r", deadline='"2026-12-04T19:20:00Z"')
+            text = lib.time_budget(run, 10, self.at(100))
+        later = lib.STEP_TIME_SHARES[10] + lib.STEP_TIME_SHARES[lib.REPORT_STEP]
+        self.assertIn(f"Step 10's share is {round(100 * lib.STEP_TIME_SHARES[10] / later)} minutes", text)
+        self.assertNotIn("the runner stops", text)
+
     def test_a_run_without_a_deadline_has_no_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(Path(tmp), "r", status="clarified")

@@ -497,8 +497,8 @@ never fails a step.
   critics, automatic approver, final reader) at `RESEARCHER_MAX_REVIEW_ROUNDS`
   rounds, after which the run goes on with the last reviewed revision; and the
   Step 10 audit-remediation loop at `RESEARCHER_MAX_AUDIT_ROUNDS` rounds (a
-  runner-owned ceiling one round higher and the configured wall-clock timeout as
-  backstops)
+  runner-owned ceiling one round higher and the report's start in the time
+  budget as backstops)
 - **Time budget**: `RESEARCHER_TIMEOUT_HOURS` (default 8); each step has a share
   of it, and what happens when the report's share is all that is left depends on
   the step reached (see `RESEARCHER_TIMEOUT_HOURS` above)
